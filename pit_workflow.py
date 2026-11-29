@@ -860,12 +860,15 @@ def apply_extra_tms_checks(
                     continue
 
                 others = evaluate_multi_income_for_person(mst, cccd, comp_mst, yr, multi_income_records or ())
+                try:
+                    here_tn = float(ws1.cell(r, 8).value or 0)
+                except (ValueError, TypeError):
+                    here_tn = 0.0
                 other_tn = sum(x.tnct for x in others)
                 other_kt = sum(x.thue_kt for x in others)
+                tot_all_tn = here_tn + other_tn
                 other_cnt = len(others)
                 has_other_051 = any(x.loai_bk == "05-1" for x in others)
-                # Chuẩn Điểm d.2 K6 Đ8 NĐ 126/2020/NĐ-CP: MỌI khoản TN vãng lai nơi khác (tnct > 0)
-                # chưa khấu trừ đủ 10% đều KHÔNG đủ điều kiện Ủy quyền QT (không giới hạn >= 2tr!)
                 has_unwithheld_052 = any(
                     x.loai_bk != "05-1" and x.tnct > 0 and x.thue_kt + 1000 < round(x.tnct * 0.1)
                     for x in others
@@ -889,8 +892,19 @@ def apply_extra_tms_checks(
                         msg = f"KHÔNG ĐỦ ĐK UQ: TN vãng lai nơi khác {other_tn:,.0f} đ > 120tr/năm"
                         is_err = True
                     elif has_unwithheld_052 or other_kt <= 0:
-                        msg = f"KHÔNG ĐỦ ĐK UQ: TN nơi khác {other_tn:,.0f} đ chưa KT đủ 10% (đã KT: {other_kt:,.0f} đ)"
-                        is_err = True
+                        # Ngoại lệ hợp lệ: TN nơi kia < 120tr chưa KT 10%, NHƯNG tổng TNCT tất cả các nơi
+                        # dưới mức giảm trừ bản thân năm (<108tr trước 2020; <132tr 2020-2025; <186tr từ 2026) -> Vẫn đủ ĐK UQ!
+                        if other_tn < 120_000_000 and tot_all_tn < self_yr:
+                            msg = (
+                                f"Đủ ĐK UQ (TN nơi khác {other_tn:,.0f} đ chưa KT 10%, "
+                                f"nhưng tổng TNCT {tot_all_tn:,.0f} đ < {self_yr // 1_000_000}tr)"
+                            )
+                        else:
+                            msg = (
+                                f"KHÔNG ĐỦ ĐK UQ: TN nơi khác {other_tn:,.0f} đ chưa KT đủ 10% "
+                                f"(đã KT: {other_kt:,.0f} đ | Tổng TNCT: {tot_all_tn:,.0f} đ)"
+                            )
+                            is_err = True
                     else:
                         msg = f"Đủ ĐK UQ (Vãng lai nơi khác {other_tn:,.0f} đ ≤ 120tr đã KT 10%: {other_kt:,.0f} đ)"
                 elif other_cnt > 0:
@@ -906,7 +920,7 @@ def apply_extra_tms_checks(
                     summary["uq_warnings_051"] += 1
                     c_tn.fill = fill_err
                     c_msg.fill = fill_err
-                elif other_cnt > 0:
+                elif other_cnt > 0 and not is_uq:
                     c_msg.fill = fill_warn
                 else:
                     c_msg.fill = fill_ok

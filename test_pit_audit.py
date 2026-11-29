@@ -773,12 +773,14 @@ class TestPitAuditPro(unittest.TestCase):
             ws1.cell(4, 3, "8000000011")
             ws1.cell(4, 5, "001090000011")
             ws1.cell(4, 6, "[X]")
+            ws1.cell(4, 8, 200_000_000)
 
             ws1.cell(5, 1, 2)
             ws1.cell(5, 2, "Trần Thị Hai")
             ws1.cell(5, 3, "0100000012")
             ws1.cell(5, 5, "001090000012")
             ws1.cell(5, 6, "[X]")
+            ws1.cell(5, 8, 120_000_000)
 
             st = apply_extra_tms_checks(
                 wb,
@@ -869,6 +871,7 @@ class TestPitAuditPro(unittest.TestCase):
             ws1.cell(4, 3, "8000000055")
             ws1.cell(4, 5, "001090000055")
             ws1.cell(4, 6, "[x]")
+            ws1.cell(4, 8, 107_000_000)
 
             st = apply_extra_tms_checks(
                 wb,
@@ -913,6 +916,7 @@ class TestPitAuditPro(unittest.TestCase):
             ws21.cell(4, 2, "Lê Văn Tách Năm")
             ws21.cell(4, 3, "8000000077")
             ws21.cell(4, 6, "[x]")
+            ws21.cell(4, 8, 110_000_000)
             st21 = apply_extra_tms_checks(wb21, tax_year=2021, company_mst="0100000001", multi_income_records=recs, multi_income_requested=True)
             self.assertEqual(st21["uq_warnings_051"], 1)
             self.assertEqual(ws21["AE4"].value, 28_000_000)
@@ -926,10 +930,53 @@ class TestPitAuditPro(unittest.TestCase):
             ws22.cell(4, 2, "Lê Văn Tách Năm")
             ws22.cell(4, 3, "8000000077")
             ws22.cell(4, 6, "[x]")
+            ws22.cell(4, 8, 150_000_000)
             st22 = apply_extra_tms_checks(wb22, tax_year=2022, company_mst="0100000001", multi_income_records=recs, multi_income_requested=True)
             self.assertEqual(st22["uq_warnings_051"], 0)
             self.assertEqual(ws22["AE4"].value, 90_000_000)
             self.assertIn("Đủ ĐK UQ", str(ws22["AF4"].value))
+
+    def test_v18_uq_eligible_when_total_tnct_below_108m_132m_186m(self) -> None:
+        """
+        Khóa cứng quy tắc: Cá nhân UQ có TN nơi khác < 120tr chưa KT 10%, nhưng tổng TNCT các nơi
+        < 108tr (trước 2020), < 132tr (2020-2025), < 186tr (từ 2026) -> VẪN ĐỦ ĐK ỦY QUYỀN!
+        """
+        from pit_workflow import apply_extra_tms_checks
+        from tms_extra_engine import MultiIncomeRecord
+
+        cases = [
+            # (year, here_tn, other_tn, expect_err)
+            (2019, 80_000_000, 20_000_000, False),   # Tổng 100tr < 108tr -> Đủ ĐK UQ
+            (2019, 90_000_000, 20_000_000, True),    # Tổng 110tr >= 108tr -> KHÔNG ĐỦ ĐK UQ
+            (2021, 95_000_000, 30_000_000, False),   # Tổng 125tr < 132tr -> Đủ ĐK UQ
+            (2021, 107_000_000, 28_000_000, True),   # Tổng 135tr >= 132tr -> KHÔNG ĐỦ ĐK UQ
+            (2026, 150_000_000, 30_000_000, False),  # Tổng 180tr < 186tr -> Đủ ĐK UQ
+            (2026, 160_000_000, 30_000_000, True),   # Tổng 190tr >= 186tr -> KHÔNG ĐỦ ĐK UQ
+        ]
+        for yr, here_tn, other_tn, expect_err in cases:
+            wb = openpyxl.Workbook()
+            ws1 = wb.active
+            ws1.title = "05-1"
+            ws1.cell(4, 1, 1)
+            ws1.cell(4, 2, "Cá Nhân Kiểm Thử")
+            ws1.cell(4, 3, "8000000088")
+            ws1.cell(4, 6, "[x]")
+            ws1.cell(4, 8, here_tn)
+
+            mi = [
+                MultiIncomeRecord(
+                    mst_nnt="8000000088", cccd="", ho_ten="Cá Nhân Kiểm Thử",
+                    mst_tcct="0109999999", ten_tcct="Cty Khác", loai_bk="05-2",
+                    year=yr, tnct=other_tn, thue_kt=0.0, source_file="test",
+                )
+            ]
+            st = apply_extra_tms_checks(wb, tax_year=yr, company_mst="0100000001", multi_income_records=mi, multi_income_requested=True)
+            if expect_err:
+                self.assertEqual(st["uq_warnings_051"], 1, f"Failed year={yr}")
+                self.assertIn("KHÔNG ĐỦ ĐK UQ", str(ws1["AF4"].value))
+            else:
+                self.assertEqual(st["uq_warnings_051"], 0, f"Failed year={yr}")
+                self.assertIn("Đủ ĐK UQ", str(ws1["AF4"].value))
 
 
 if __name__ == "__main__":
