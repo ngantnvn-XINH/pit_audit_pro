@@ -219,7 +219,9 @@ class MultiIncomeRecord:
 
 def _infer_bk_from_text(txt: str) -> str:
     u = (txt or "").upper()
-    if "05-1" in u or "05_1" in u or "05/BK-QTT" in u and "1" in u or "LŨY TIẾN" in u or "LUY TIEN" in u:
+    if "02/QTT" in u or "02-QTT" in u or "02_QTT" in u:
+        return "02-QTT"
+    if "05-1" in u or "05_1" in u or ("05/BK-QTT" in u and "1" in u) or "LŨY TIẾN" in u or "LUY TIEN" in u:
         return "05-1"
     if "05-2" in u or "05_2" in u or "TOÀN PHẦN" in u or "TOAN PHAN" in u or "10%" in u or "VÃNG LAI" in u:
         return "05-2"
@@ -259,47 +261,88 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                     hdr_idx = idx
                     data_start_idx = d_start
                     unassigned_mst_cols: List[int] = []
+                    thue_kt_cols: List[Tuple[int, int]] = []  # (score, col_idx)
+                    best_tnct_score = -1
                     for ci, h in enumerate(cells_combined):
-                        if any(k in h for k in (
+                        # 1. Cột Tổng Thu nhập chịu thuế (ưu tiên điểm cao nhất, CẤM nhầm với CQT/tên/MST/mã/loại/ngày/tổ chức trả thu nhập)
+                        _tnct_forbidden = (
+                            "khấu trừ", "giảm trừ", "miễn thuế", "miễn giảm", "tính thuế",
+                            "mst", "mã số thuế", "tổ chức", "cá nhân", "đơn vị", "cơ quan", "cqt",
+                            "trả thu nhập", "chi trả", "loại", "mã ", "tên", "ngày", "số nơi", "số lượng", "nguồn",
+                            "điều chuyển", "hiệp định", "hợp đồng dầu", "trong kỳ",
+                        )
+                        if not any(f in h for f in _tnct_forbidden):
+                            tnct_sc = -1
+                            if any(k in h for k in ("tổng thu nhập chịu thuế", "tổng tnct", "tổng số tnct")):
+                                tnct_sc = 100
+                            elif "thu nhập chịu thuế" in h:
+                                tnct_sc = 80
+                            elif any(k in h for k in ("tổng thu nhập", "tnct")):
+                                tnct_sc = 50
+                            if tnct_sc > best_tnct_score:
+                                best_tnct_score = tnct_sc
+                                cmap["tnct"] = ci
+
+                        # 2. Cột Tổng số thuế TNCN đã khấu trừ (hỗ trợ cả mẫu TMS 43 cột có 2 cột trùng tên ở col 23 & col 31)
+                        if "thu nhập" not in h and "tnct" not in h and "điều chuyển" not in h:
+                            kt_sc = -1
+                            if any(k in h for k in ("tổng số thuế tncn đã khấu trừ", "tổng thuế tncn đã khấu trừ", "tổng số thuế đã khấu trừ", "tổng thuế đã khấu trừ")):
+                                kt_sc = 100
+                            elif any(k in h for k in ("số thuế tncn đã khấu trừ", "thuế tncn đã khấu trừ", "số thuế đã khấu trừ", "thuế đã khấu trừ")):
+                                kt_sc = 80
+                            elif any(k in h for k in ("số thuế khấu trừ", "thuế khấu trừ", "đã khấu trừ", "số thuế kt")):
+                                kt_sc = 50
+                            if kt_sc > 0:
+                                thue_kt_cols.append((kt_sc, ci))
+
+                        # 3. Các cột định danh & thông tin khác
+                        # Cột MST cơ quan chi trả (CHÚ Ý: loại trừ các cột phụ như 'CQT quản lý của MST CQ chi trả', 'Trạng thái MST CQ chi trả'...)
+                        _is_meta_col = any(m in h for m in ("cqt quản lý", "tên cqt", "phòng ban", "cán bộ", "trạng thái", "tên mst", "tên tổ chức", "tên đơn vị", "tên cơ quan"))
+                        if not _is_meta_col and any(k in h for k in (
+                            "mst cq chi trả", "mst cơ quan chi trả", "mã số thuế cq chi trả",
                             "mst tổ chức", "mã số thuế tổ chức", "mst đơn vị", "mã số thuế đơn vị",
                             "mst chi trả", "mã số thuế chi trả", "mst cơ quan", "mã số thuế cơ quan",
                             "mst tcct", "mst_tcct", "mst cqct", "mã số thuế cqct", "mst_cqct",
                             "mst đvct", "mst dvct", "mst cty", "mst công ty", "mst doanh nghiệp", "mst dn",
                             "tin tổ chức", "tin cqct", "tổ chức chi trả mst", "đơn vị chi trả mst",
-                        )):
+                            "tổ chức, cá nhân trả thu nhập", "trả thu nhập",
+                        )) and ("mst" in h or "mã số thuế" in h or "tin" in h):
                             cmap.setdefault("mst_tcct", ci)
                         elif any(k in h for k in (
+                            "tên mst cq chi trả", "tên cq chi trả", "tên cơ quan chi trả",
                             "tên tổ chức", "tên đơn vị", "tên cơ quan", "nơi chi trả",
                             "tên tcct", "tên cqct", "tên đvct", "đơn vị chi trả",
                             "tổ chức chi trả", "tên công ty", "tên doanh nghiệp",
-                        )):
+                            "tên tổ chức, cá nhân trả thu nhập",
+                        )) and "cqt" not in h:
                             cmap.setdefault("ten_tcct", ci)
-                        elif any(k in h for k in (
-                            "mst cá nhân", "mã số thuế cá nhân", "mst nnt", "mã số thuế nnt",
-                            "mst người nộp thuế", "mã số thuế người nộp thuế", "mst_nnt",
-                            "mst cn", "mã số thuế cn", "mst người lao động", "mst nld",
-                            "cá nhân mst", "người nộp thuế mst", "tin cá nhân",
-                        )) or h in ("mst", "mã số thuế", "mã st", "số mst", "tin"):
+                        elif not _is_meta_col and (
+                            any(k in h for k in (
+                                "mst cá nhân", "mã số thuế cá nhân", "mst nnt", "mã số thuế nnt",
+                                "mst người nộp thuế", "mã số thuế người nộp thuế", "mst_nnt",
+                                "mst cn", "mã số thuế cn", "mst người lao động", "mst nld",
+                                "cá nhân mst", "người nộp thuế mst", "tin cá nhân",
+                            )) or h in ("mst", "mã số thuế", "mã st", "số mst", "tin")
+                        ):
                             cmap.setdefault("mst_nnt", ci)
                         elif any(k in h for k in ("cccd", "cmnd", "định danh", "số giấy tờ", "giấy tờ tùy thân", "hộ chiếu", "passport")):
                             cmap.setdefault("cccd", ci)
                         elif any(k in h for k in ("họ và tên", "họ tên", "tên cá nhân", "tên nnt", "tên người nộp thuế", "tên người lao động")):
                             cmap.setdefault("ho_ten", ci)
-                        elif any(k in h for k in ("bảng kê", "mẫu bk", "loại bk", "mẫu tk", "loại thu nhập", "biểu thuế", "phụ lục", "loại tờ khai")):
+                        elif any(k in h for k in ("nguồn dữ liệu", "bảng kê", "mẫu bk", "loại bk", "mẫu tk", "loại thu nhập", "biểu thuế", "phụ lục", "loại tờ khai")):
                             cmap.setdefault("loai_bk", ci)
-                        elif any(k in h for k in ("năm", "kỳ tính thuế", "kỳ quyết toán", "kỳ kk")):
+                        elif any(k in h for k in ("năm", "kỳ tính thuế", "kỳ quyết toán", "kỳ kk", "kỳ kê khai")):
                             cmap.setdefault("nam", ci)
-                        elif (
-                            any(k in h for k in ("thuế đã khấu trừ", "số thuế đã khấu trừ", "thuế khấu trừ", "số thuế khấu trừ", "tncn đã khấu trừ", "đã khấu trừ", "số thuế kt"))
-                            or ("thuế tncn" in h and "thu nhập" not in h and "tnct" not in h)
-                        ):
-                            cmap.setdefault("thue_kt", ci)
-                        elif any(k in h for k in ("tổng tnct", "tổng số tnct", "thu nhập chịu thuế", "tổng thu nhập", "tnct", "thu nhập", "số tiền chi trả")) and not any(
-                            excl in h for excl in ("khấu trừ", "giảm trừ", "miễn thuế", "miễn giảm")
-                        ):
-                            cmap.setdefault("tnct", ci)
-                        elif "mst" in h or "mã số thuế" in h:
+                        elif not _is_meta_col and ("mst" in h or "mã số thuế" in h) and ci != cmap.get("mst_tcct"):
                             unassigned_mst_cols.append(ci)
+
+                    if thue_kt_cols:
+                        max_kt_sc = max(sc for sc, _ in thue_kt_cols)
+                        top_kt_cols = [ci for sc, ci in thue_kt_cols if sc == max_kt_sc]
+                        cmap["thue_kt"] = top_kt_cols[0]
+                        if len(top_kt_cols) >= 2:
+                            cmap["thue_kt_alt"] = top_kt_cols[1]
+
                     # Fallback an toàn: nếu chưa bắt được mst_nnt nhưng còn cột chứa 'mst'/'mã số thuế' khác mst_tcct
                     if "mst_nnt" not in cmap and unassigned_mst_cols:
                         cmap["mst_nnt"] = unassigned_mst_cols[0]
@@ -327,7 +370,13 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                     continue
                 bk_raw = _clean_text(_g(row, "loai_bk"))
                 loai_bk = _infer_bk_from_text(bk_raw) if bk_raw else sheet_default_bk
+                if loai_bk == "02-QTT":
+                    # Tờ khai 02/QTT-TNCN là cá nhân tự quyết toán tổng hợp, không phải tổ chức chi trả thu nhập mới
+                    continue
                 row_yr = _extract_year_text(_clean_text(_g(row, "nam"))) or sheet_default_year
+                thue_kt_val = _to_float(_g(row, "thue_kt"))
+                if thue_kt_val == 0.0 and "thue_kt_alt" in cmap:
+                    thue_kt_val = _to_float(_g(row, "thue_kt_alt"))
                 records.append(
                     MultiIncomeRecord(
                         mst_nnt=mst_nnt,
@@ -338,7 +387,7 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                         loai_bk=loai_bk,
                         year=row_yr,
                         tnct=_to_float(_g(row, "tnct")),
-                        thue_kt=_to_float(_g(row, "thue_kt")),
+                        thue_kt=thue_kt_val,
                         source_file=f"{os.path.basename(fp)}[{sname}]",
                     )
                 )

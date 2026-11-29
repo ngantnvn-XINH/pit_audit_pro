@@ -793,6 +793,95 @@ class TestPitAuditPro(unittest.TestCase):
             self.assertEqual(ws1["AE4"].value, 1_500_000)
             self.assertEqual(ws1["AE5"].value, 25_000_000)
 
+    def test_v16_exact_43_col_tms_multi_income_layout(self) -> None:
+        """
+        Khóa cứng mẫu kết xuất chuẩn 43 cột Thu nhập nhiều nơi của TMS (Tổng cục Thuế):
+        - Không bị cột 'CQT phát sinh thu nhập' (VD: 39512) cướp làm TNCT
+        - Bắt đúng 'MST CQ chi trả' (loại trừ chính công ty đang kiểm tra)
+        - Bắt đúng 'Nguồn dữ liệu' (05-1 / 05-2 / bỏ qua 02/QTT-TNCN)
+        - Bắt đúng 'Tổng Thu nhập chịu thuế' & 'Tổng số thuế TNCN đã khấu trừ' (kể cả khi có 2 cột trùng tên)
+        """
+        from pit_workflow import apply_extra_tms_checks
+        from tms_extra_engine import parse_multi_income_files
+
+        headers_43 = [
+            "CQT quản lý MST cá nhân", "MST cá nhân", "Tên cá nhân", "Nguồn dữ liệu",
+            "CQT phát sinh thu nhập", "Tên CQT phát sinh thu nhập", "MST CQ chi trả", "Tên MST CQ chi trả",
+            "CQT quản lý của MST CQ chi trả", "Tên CQT quản lý của MST CQ chi trả",
+            "Phòng ban quản lý MST CQ chi trả", "Cán bộ quản lý MST Cơ quan chi trả",
+            "Trạng thái MST Cơ quan chi trả", "Ngày nộp tờ khai cuối cùng", "Thời gian nộp tờ khai cuối cùng",
+            "CQT hướng dẫn quyết toán", "Tên CQT hướng dẫn quyết toán", "Đã nộp 02/QTT-TNCN cùng kỳ",
+            "Mã CQT NNT tự quyết toán", "Tên CQT NNT tự quyết toán", "Cá nhân uỷ quyền quyết toán thay",
+            "Tổng Thu nhập chịu thuế", "Tổng số thuế TNCN đã khấu trừ",
+            "TNCT tại TC trước khi điều chuyển", "TNCT được miễn theo Hiệp định",
+            "TNCT được miễn theo qđ của Hợp đồng dầu", "Tổng số tiền giảm trừ gia cảnh",
+            "Từ thiện, nhân đạo, khuyến học", "Bảo hiểm được trừ", "Quĩ hưu trí tự nguyện được trừ",
+            "Tổng số thuế TNCN đã khấu trừ", "Thuế đã khấu trừ trước khi điều chuyển",
+            "Số thuế đã nộp thừa", "Số thuế còn phải nộp",
+            "TNCT trong kỳ [20]", "Khoản giảm trừ [25]", "Tổng thu nhập tính thuế [31]",
+            "TNCN phát sinh toàn quốc [32]", "Thuế TN, KT, ĐN [33]", "Số thuế còn PN [42]",
+            "Số thuế được miễn 0<[42]", "Thuế nộp thừa [44]", "Số CCCD",
+        ]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fp = os.path.join(tmpdir, "TNNN_2021.xlsx")
+            wb_mi = openpyxl.Workbook()
+            ws = wb_mi.active
+            ws.title = "2021"
+            ws.append(headers_43)
+
+            # Dòng 1: Chính công ty đang kiểm tra (0100000001) -> PHẢI loại trừ!
+            row_self = [""] * 43
+            row_self[1] = "8000000055"
+            row_self[2] = "Nguyễn Văn Mẫu"
+            row_self[3] = "05-1/BK-QTT-TNCN"
+            row_self[4] = 10101
+            row_self[6] = "0100000001"
+            row_self[7] = "Cty Đang Kiểm Tra"
+            row_self[21] = 107_000_000
+            row_self[22] = 3_160_000
+            row_self[42] = "001090000055"
+            ws.append(row_self)
+
+            # Dòng 2: Nơi khác (0109999999) có TN 28.900.000 đ nhưng chỉ KT 55.000 đ (< 10%) -> PHẢI BÁO ĐỎ!
+            row_other = [""] * 43
+            row_other[1] = "8000000055"
+            row_other[2] = "Nguyễn Văn Mẫu"
+            row_other[3] = "05-2/BK-QTT-TNCN"
+            row_other[4] = 39512  # Cột CQT phát sinh thu nhập — TUYỆT ĐỐI không được nhầm thành TNCT!
+            row_other[6] = "0109999999"
+            row_other[7] = "Cty Khác X"
+            row_other[21] = 28_900_000
+            row_other[22] = 55_000
+            row_other[42] = "001090000055"
+            ws.append(row_other)
+
+            wb_mi.save(fp)
+
+            recs = parse_multi_income_files([fp])
+            self.assertEqual(len(recs), 2)
+
+            wb = openpyxl.Workbook()
+            ws1 = wb.active
+            ws1.title = "05-1"
+            ws1.cell(4, 1, 1)
+            ws1.cell(4, 2, "Nguyễn Văn Mẫu")
+            ws1.cell(4, 3, "8000000055")
+            ws1.cell(4, 5, "001090000055")
+            ws1.cell(4, 6, "[x]")
+
+            st = apply_extra_tms_checks(
+                wb,
+                tax_year=2021,
+                company_mst="0100000001",
+                multi_income_records=recs,
+                multi_income_requested=True,
+            )
+            self.assertEqual(st["uq_warnings_051"], 1)
+            self.assertEqual(ws1["AE4"].value, 28_900_000)
+            self.assertIn("KHÔNG ĐỦ ĐK UQ", str(ws1["AF4"].value))
+            self.assertIn("55,000", str(ws1["AF4"].value))
+
 
 if __name__ == "__main__":
     unittest.main()
