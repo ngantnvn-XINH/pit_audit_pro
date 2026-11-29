@@ -945,15 +945,15 @@ class TestPitAuditPro(unittest.TestCase):
         from tms_extra_engine import MultiIncomeRecord
 
         cases = [
-            # (year, here_tn, other_tn, expect_err)
-            (2019, 80_000_000, 20_000_000, False),   # Tổng 100tr < 108tr -> Đủ ĐK UQ
-            (2019, 90_000_000, 20_000_000, True),    # Tổng 110tr >= 108tr -> KHÔNG ĐỦ ĐK UQ
-            (2021, 95_000_000, 30_000_000, False),   # Tổng 125tr < 132tr -> Đủ ĐK UQ
-            (2021, 107_000_000, 28_000_000, True),   # Tổng 135tr >= 132tr -> KHÔNG ĐỦ ĐK UQ
-            (2026, 150_000_000, 30_000_000, False),  # Tổng 180tr < 186tr -> Đủ ĐK UQ
-            (2026, 160_000_000, 30_000_000, True),   # Tổng 190tr >= 186tr -> KHÔNG ĐỦ ĐK UQ
+            # (year, here_tn, other_tn, bk, expect_err)
+            (2019, 80_000_000, 20_000_000, "05-2", False),   # Tổng 100tr < 108tr -> Đủ ĐK UQ
+            (2019, 90_000_000, 20_000_000, "05-2", True),    # Tổng 110tr >= 108tr -> KHÔNG ĐỦ ĐK UQ
+            (2021, 95_000_000, 30_000_000, "05-1", False),   # Kể cả nơi kia khai 05-1 nhưng tổng 125tr < 132tr -> VẪN Đủ ĐK UQ!
+            (2021, 107_000_000, 28_000_000, "05-2", True),   # Tổng 135tr >= 132tr -> KHÔNG ĐỦ ĐK UQ
+            (2026, 150_000_000, 30_000_000, "05-1", False),  # Tổng 180tr < 186tr -> Đủ ĐK UQ
+            (2026, 160_000_000, 30_000_000, "05-2", True),   # Tổng 190tr >= 186tr -> KHÔNG ĐỦ ĐK UQ
         ]
-        for yr, here_tn, other_tn, expect_err in cases:
+        for yr, here_tn, other_tn, bk, expect_err in cases:
             wb = openpyxl.Workbook()
             ws1 = wb.active
             ws1.title = "05-1"
@@ -964,13 +964,19 @@ class TestPitAuditPro(unittest.TestCase):
             ws1.cell(4, 8, here_tn)
 
             mi = [
+                # Kèm cả dòng của chính công ty (0100000001) để test tự suy luận company_mst khi truyền company_mst=""
                 MultiIncomeRecord(
                     mst_nnt="8000000088", cccd="", ho_ten="Cá Nhân Kiểm Thử",
-                    mst_tcct="0109999999", ten_tcct="Cty Khác", loai_bk="05-2",
+                    mst_tcct="0100000001", ten_tcct="Cty Chính", loai_bk="05-1",
+                    year=yr, tnct=here_tn, thue_kt=0.0, source_file="test",
+                ),
+                MultiIncomeRecord(
+                    mst_nnt="8000000088", cccd="", ho_ten="Cá Nhân Kiểm Thử",
+                    mst_tcct="0109999999", ten_tcct="Cty Khác", loai_bk=bk,
                     year=yr, tnct=other_tn, thue_kt=0.0, source_file="test",
-                )
+                ),
             ]
-            st = apply_extra_tms_checks(wb, tax_year=yr, company_mst="0100000001", multi_income_records=mi, multi_income_requested=True)
+            st = apply_extra_tms_checks(wb, tax_year=yr, company_mst="", multi_income_records=mi, multi_income_requested=True)
             if expect_err:
                 self.assertEqual(st["uq_warnings_051"], 1, f"Failed year={yr}")
                 self.assertIn("KHÔNG ĐỦ ĐK UQ", str(ws1["AF4"].value))

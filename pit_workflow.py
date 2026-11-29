@@ -750,18 +750,52 @@ def add_quick_test_formulas_051_052(
     return counts
 
 
-def _extract_company_mst_from_wb(wb: openpyxl.Workbook) -> str:
-    """Đọc MST tổ chức chi trả ngay trên sheet 'TK' nếu caller chưa truyền company_mst."""
-    if "TK" not in wb.sheetnames:
-        return ""
-    ws = wb["TK"]
-    for r in range(1, min(ws.max_row, 25) + 1):
-        row_vals = [_clean_text(ws.cell(r, c).value) for c in range(1, min(ws.max_column, 12) + 1)]
-        row_txt = " ".join(row_vals)
-        if any(k in row_txt.lower() for k in ("mã số thuế", "mst")):
-            m = re.search(r"\b(\d{10}(?:-\d{3})?)\b", row_txt)
-            if m:
-                return clean_mst(m.group(1))
+def _extract_company_mst_from_wb(
+    wb: openpyxl.Workbook,
+    multi_income_records: Optional[Sequence[MultiIncomeRecord]] = None,
+    tax_year: Optional[int] = None,
+) -> str:
+    """
+    Đọc MST tổ chức chi trả từ sheet 'TK'; nếu sheet 'TK' không lưu MST công ty (khi đối chiếu trên file Excel lẻ),
+    tự động suy luận MST công ty đang kiểm tra bằng cách đối chiếu danh sách nhân viên + TNCT cột H trên sheet '05-1'
+    với cột 'MST CQ chi trả' trong file Thu nhập nhiều nơi.
+    """
+    if "TK" in wb.sheetnames:
+        ws = wb["TK"]
+        for r in range(1, min(ws.max_row, 25) + 1):
+            row_vals = [_clean_text(ws.cell(r, c).value) for c in range(1, min(ws.max_column, 12) + 1)]
+            row_txt = " ".join(row_vals)
+            if any(k in row_txt.lower() for k in ("mã số thuế", "mst")):
+                m = re.search(r"\b(\d{10}(?:-\d{3})?)\b", row_txt)
+                if m:
+                    return clean_mst(m.group(1))
+
+    if multi_income_records and "05-1" in wb.sheetnames:
+        ws1 = wb["05-1"]
+        emp_tn_by_mst: Dict[str, float] = {}
+        for r in range(4, ws1.max_row + 1):
+            m_emp = clean_mst(ws1.cell(r, 3).value)
+            if not m_emp:
+                continue
+            try:
+                h_val = float(str(ws1.cell(r, 8).value or "0").replace(",", ""))
+            except ValueError:
+                h_val = 0.0
+            if h_val > 0:
+                emp_tn_by_mst[m_emp] = h_val
+
+        if emp_tn_by_mst:
+            tcct_exact_hits: Dict[str, int] = {}
+            for rec in multi_income_records:
+                if not rec.mst_tcct:
+                    continue
+                if tax_year and rec.year and rec.year != tax_year:
+                    continue
+                if rec.mst_nnt in emp_tn_by_mst and abs(rec.tnct - emp_tn_by_mst[rec.mst_nnt]) <= 1000:
+                    tcct_exact_hits[rec.mst_tcct] = tcct_exact_hits.get(rec.mst_tcct, 0) + 1
+            if tcct_exact_hits:
+                best_tcct = max(tcct_exact_hits.items(), key=lambda kv: kv[1])[0]
+                return best_tcct
     return ""
 
 
@@ -783,7 +817,7 @@ def apply_extra_tms_checks(
     yr = tax_year or 2024
     policy = get_policy_for_year(yr)
     self_yr = policy.self_deduction_annual
-    comp_mst = clean_mst(company_mst) or _extract_company_mst_from_wb(wb)
+    comp_mst = clean_mst(company_mst) or _extract_company_mst_from_wb(wb, multi_income_records, yr)
 
     f_hdr = Font(name="Calibri", size=9, bold=True, color="FFFFFF")
     f_code = Font(name="Calibri", size=9, italic=True, color="1F4E78")
@@ -861,7 +895,8 @@ def apply_extra_tms_checks(
 
                 others = evaluate_multi_income_for_person(mst, cccd, comp_mst, yr, multi_income_records or ())
                 try:
-                    here_tn = float(ws1.cell(r, 8).value or 0)
+                    raw_h = ws1.cell(r, 8).value
+                    here_tn = float(raw_h) if isinstance(raw_h, (int, float)) else float(str(raw_h or "0").replace(",", "").strip() or 0)
                 except (ValueError, TypeError):
                     here_tn = 0.0
                 other_tn = sum(x.tnct for x in others)
@@ -882,29 +917,32 @@ def apply_extra_tms_checks(
 
                 is_err = False
                 if is_uq and other_cnt > 0:
-                    if has_other_051:
-                        msg = f"KHÔNG ĐỦ ĐK UQ: Có TN 05-1 tại nơi khác ({other_cnt} nơi, TN {other_tn:,.0f} đ)"
-                        is_err = True
-                    elif other_tn <= 0:
+                    if other_tn <= 0:
                         msg = f"CẦN KT UQ: Có tên tại {other_cnt} nơi khác trên TMS (TNCT=0, kiểm tra cột tiền file TMS)"
                         is_err = True
+                    # ƯU TIÊN SỐ 1: Nếu TN nơi khác < 120tr VÀ tổng TNCT tất cả các nơi dưới mức giảm trừ bản thân năm
+                    # (<108tr trước 2020; <132tr từ 2020-2025; <186tr từ 2026) -> Không phát sinh thuế phải nộp -> VẪN ĐỦ ĐK ỦY QUYỀN
+                    # (kể cả khi nơi kia ghi trên 05-1 lúc chuyển việc hoặc 05-2 chưa khấu trừ 10%!)
+                    elif other_tn < 120_000_000 and tot_all_tn < self_yr:
+                        msg = (
+                            f"Đủ ĐK UQ (Tổng TNCT các nơi {tot_all_tn:,.0f} đ < {self_yr // 1_000_000}tr "
+                            f"chưa đến mức nộp thuế | Nơi khác: {other_tn:,.0f} đ)"
+                        )
+                    elif has_other_051:
+                        msg = (
+                            f"KHÔNG ĐỦ ĐK UQ: Có TN 05-1 tại nơi khác "
+                            f"({other_cnt} nơi, TN nơi khác {other_tn:,.0f} đ | Tổng TNCT: {tot_all_tn:,.0f} đ)"
+                        )
+                        is_err = True
                     elif other_tn > 120_000_000:
-                        msg = f"KHÔNG ĐỦ ĐK UQ: TN vãng lai nơi khác {other_tn:,.0f} đ > 120tr/năm"
+                        msg = f"KHÔNG ĐỦ ĐK UQ: TN vãng lai nơi khác {other_tn:,.0f} đ > 120tr/năm (Tổng TNCT: {tot_all_tn:,.0f} đ)"
                         is_err = True
                     elif has_unwithheld_052 or other_kt <= 0:
-                        # Ngoại lệ hợp lệ: TN nơi kia < 120tr chưa KT 10%, NHƯNG tổng TNCT tất cả các nơi
-                        # dưới mức giảm trừ bản thân năm (<108tr trước 2020; <132tr 2020-2025; <186tr từ 2026) -> Vẫn đủ ĐK UQ!
-                        if other_tn < 120_000_000 and tot_all_tn < self_yr:
-                            msg = (
-                                f"Đủ ĐK UQ (TN nơi khác {other_tn:,.0f} đ chưa KT 10%, "
-                                f"nhưng tổng TNCT {tot_all_tn:,.0f} đ < {self_yr // 1_000_000}tr)"
-                            )
-                        else:
-                            msg = (
-                                f"KHÔNG ĐỦ ĐK UQ: TN nơi khác {other_tn:,.0f} đ chưa KT đủ 10% "
-                                f"(đã KT: {other_kt:,.0f} đ | Tổng TNCT: {tot_all_tn:,.0f} đ)"
-                            )
-                            is_err = True
+                        msg = (
+                            f"KHÔNG ĐỦ ĐK UQ: TN nơi khác {other_tn:,.0f} đ chưa KT đủ 10% "
+                            f"(đã KT: {other_kt:,.0f} đ | Tổng TNCT: {tot_all_tn:,.0f} đ)"
+                        )
+                        is_err = True
                     else:
                         msg = f"Đủ ĐK UQ (Vãng lai nơi khác {other_tn:,.0f} đ ≤ 120tr đã KT 10%: {other_kt:,.0f} đ)"
                 elif other_cnt > 0:

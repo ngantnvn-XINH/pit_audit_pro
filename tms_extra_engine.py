@@ -434,6 +434,7 @@ def evaluate_multi_income_for_person(
     comp = clean_mst(company_mst)
     has_dated_records = any(r.year is not None for r in all_records)
     matched: List[MultiIncomeRecord] = []
+    seen_exact = set()
     for rec in all_records:
         if tax_year:
             if has_dated_records:
@@ -452,6 +453,10 @@ def evaluate_multi_income_for_person(
         # Loại trừ chính công ty đang kiểm tra (nếu file có MST tổ chức chi trả)
         if comp and rec.mst_tcct and _ids_equal(rec.mst_tcct, comp):
             continue
+        dedup_key = (rec.mst_tcct, rec.ten_tcct.lower(), rec.loai_bk, rec.year, round(rec.tnct), round(rec.thue_kt))
+        if dedup_key in seen_exact:
+            continue
+        seen_exact.add(dedup_key)
         matched.append(rec)
     return matched
 
