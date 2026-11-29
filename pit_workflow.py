@@ -802,8 +802,9 @@ def apply_extra_tms_checks(
     NUM = "#,##0"
 
     summary = {"uq_warnings_051": 0, "kt10_warnings_052": 0, "hkd_warnings_053": 0, "npt_inc_warnings_053": 0}
-    has_mi_for_year = bool(multi_income_records) and any(
-        (r.year is None or r.year == yr) for r in multi_income_records
+    has_dated_mi = bool(multi_income_records) and any(r.year is not None for r in multi_income_records)
+    has_mi_for_year = bool(multi_income_records) and (
+        any(r.year == yr for r in multi_income_records) if has_dated_mi else True
     )
 
     # 1. ĐỐI CHIẾU THU NHẬP NHIỀU NƠI LÊN 05-1 (AE..AF) & 05-2 (R..S)

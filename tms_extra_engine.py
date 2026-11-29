@@ -92,30 +92,57 @@ def _to_float(val: Any) -> float:
         return 0.0
 
 
-def _extract_year_text(text: str) -> Optional[int]:
+_FORM_CODE_STRIP_RE = re.compile(
+    r"\b(?:05[-_/][123]|0[25][-_/\s]*qtt|16[-_/]th|20[-_/](?:đk|dk)|08[-_/]ck)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_year_text(text: str, allow_two_digit: bool = False) -> Optional[int]:
     if not text:
         return None
-    # Chỉ bắt năm 4 chữ số độc lập (tránh bắt nhầm ngày xuất file dạng 20260315)
-    m = re.search(r"(?:^|[^0-9])(20[12]\d)(?:[^0-9]|$)", text)
-    if m:
-        yr = int(m.group(1))
+    # 1. Ưu tiên năm 4 chữ số độc lập (tránh bắt nhầm ngày xuất file dạng 20260315)
+    m4 = re.search(r"(?:^|[^0-9])(20[1-3]\d)(?:[^0-9]|$)", text)
+    if m4:
+        yr = int(m4.group(1))
         if 2010 <= yr <= 2035:
             return yr
+
+    # 2. Hỗ trợ năm viết tắt 2 chữ số phổ biến trong tên file/sheet/thư mục (VD: 'TNNN 21', 'TNNN 22', 'Nam 21', 'QTT_23', '21')
+    if allow_two_digit:
+        cleaned = _FORM_CODE_STRIP_RE.sub(" ", text.lower()).strip()
+        # Đi sau từ khóa nghiệp vụ: TNNN 21, TNNN22, Nam 21, Ky 22, QTT 21, NPT 21...
+        m2_kw = re.search(
+            r"(?:tnnn|qtt|nam|năm|ky|kỳ|tncn|npt|thue|thuế|tn)[\s_\-.]*(1[5-9]|2\d|3[0-5])(?:[^0-9]|$)",
+            cleaned,
+        )
+        if m2_kw:
+            return 2000 + int(m2_kw.group(1))
+        # Hoặc đứng độc lập / cuối tên file/sheet/folder (VD: '21', '22', 'BaoCao 21', 'DS_22')
+        if not cleaned.startswith("sheet"):
+            m2_end = re.search(r"(?:^|[\s_\-.])(1[5-9]|2\d|3[0-5])$", cleaned)
+            if m2_end:
+                return 2000 + int(m2_end.group(1))
     return None
 
 
 def _extract_sheet_default_year(raw_rows: Sequence[Sequence[Any]], sheet_name: str, file_path: str, hdr_idx: int) -> Optional[int]:
-    """Ưu tiên lấy năm từ: (1) Tên sheet -> (2) Các dòng tiêu đề trên bảng -> (3) Tên file."""
-    y_sheet = _extract_year_text(sheet_name)
+    """Ưu tiên lấy năm (cả 4 số '2021' lẫn 2 số 'TNNN 21') từ: (1) Tên sheet -> (2) Dòng tiêu đề -> (3) Tên file -> (4) Thư mục cha."""
+    y_sheet = _extract_year_text(sheet_name, allow_two_digit=True)
     if y_sheet:
         return y_sheet
     for row in raw_rows[:max(hdr_idx, 1)]:
         line = " ".join(_clean_text(c) for c in row if c is not None)
-        if any(k in line.lower() for k in ("năm", "kỳ tính thuế", "kỳ quyết toán", "quyết toán")):
-            y_hdr = _extract_year_text(line)
+        if any(k in line.lower() for k in ("năm", "kỳ tính thuế", "kỳ quyết toán", "quyết toán", "tnnn")):
+            y_hdr = _extract_year_text(line, allow_two_digit=True)
             if y_hdr:
                 return y_hdr
-    return _extract_year_text(os.path.basename(file_path))
+    stem = os.path.splitext(os.path.basename(file_path))[0]
+    y_fn = _extract_year_text(stem, allow_two_digit=True)
+    if y_fn:
+        return y_fn
+    parent_dir = os.path.basename(os.path.dirname(os.path.abspath(file_path)))
+    return _extract_year_text(parent_dir, allow_two_digit=True)
 
 
 def _combine_header_rows(raw_rows: Sequence[Sequence[Any]], hdr_idx: int) -> Tuple[List[str], int]:
@@ -401,14 +428,19 @@ def evaluate_multi_income_for_person(
     tax_year: Optional[int],
     all_records: Sequence[MultiIncomeRecord],
 ) -> List[MultiIncomeRecord]:
-    """Lấy tất cả dòng thu nhập tại NƠI KHÁC (khác company_mst) của cùng 1 cá nhân trong năm tax_year."""
+    """Lấy tất cả dòng thu nhập tại NƠI KHÁC (khác company_mst) của cùng 1 cá nhân ĐÚNG năm tax_year (không cộng gộp các năm!)."""
     c_mst = clean_mst(mst_nnt)
     c_id = _clean_id(cccd)
     comp = clean_mst(company_mst)
+    has_dated_records = any(r.year is not None for r in all_records)
     matched: List[MultiIncomeRecord] = []
     for rec in all_records:
-        if tax_year and rec.year and rec.year != tax_year:
-            continue
+        if tax_year:
+            if has_dated_records:
+                if rec.year != tax_year:
+                    continue
+            elif rec.year is not None and rec.year != tax_year:
+                continue
         id_match = (
             _ids_equal(c_mst, rec.mst_nnt)
             or _ids_equal(c_id, rec.cccd)
@@ -681,9 +713,14 @@ def check_npt_income_threshold(
     annual_limit = 36_000_000.0 if yr >= 2026 else 12_000_000.0
 
     total_inc = 0.0
+    has_dated_inc = any(r.year is not None for r in income_records)
     for rec in income_records:
-        if tax_year and rec.year and rec.year != tax_year:
-            continue
+        if tax_year:
+            if has_dated_inc:
+                if rec.year != tax_year:
+                    continue
+            elif rec.year is not None and rec.year != tax_year:
+                continue
         if _ids_equal(m_npt, rec.mst_npt) or _ids_equal(g_npt, rec.cccd):
             total_inc += rec.tong_tn
 

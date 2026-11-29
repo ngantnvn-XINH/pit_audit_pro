@@ -882,6 +882,55 @@ class TestPitAuditPro(unittest.TestCase):
             self.assertIn("KHÔNG ĐỦ ĐK UQ", str(ws1["AF4"].value))
             self.assertIn("55,000", str(ws1["AF4"].value))
 
+    def test_v17_two_digit_year_filenames_tnnn_21_tnnn_22_strict_isolation(self) -> None:
+        """
+        Khóa cứng nhận diện năm viết tắt 2 chữ số ('TNNN 21.xlsx', 'TNNN 22.xlsx', 'NPT 21.xlsx')
+        trong cùng 1 folder -> Năm nào chỉ so sánh ĐÚNG với năm đó, TUYỆT ĐỐI không cộng gộp các năm!
+        """
+        from pit_workflow import apply_extra_tms_checks
+        from tms_extra_engine import parse_multi_income_files
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Tạo 2 file 'TNNN 21.xlsx' và 'TNNN 22.xlsx' trong cùng 1 folder, sheet mặc định 'Sheet1' (không có cột năm)
+            for fn, tn_val, kt_val in (("TNNN 21.xlsx", 28_000_000, 50_000), ("TNNN 22.xlsx", 90_000_000, 9_000_000)):
+                wb_f = openpyxl.Workbook()
+                ws_f = wb_f.active
+                ws_f.title = "Sheet1"
+                ws_f.append(["MST cá nhân", "Tên cá nhân", "Nguồn dữ liệu", "MST CQ chi trả", "Tổng Thu nhập chịu thuế", "Tổng số thuế TNCN đã khấu trừ"])
+                ws_f.append(["8000000077", "Lê Văn Tách Năm", "05-2", "0109999999", tn_val, kt_val])
+                wb_f.save(os.path.join(tmpdir, fn))
+
+            recs = parse_multi_income_files([tmpdir])
+            self.assertEqual(len(recs), 2)
+            yrs = sorted(r.year for r in recs)
+            self.assertEqual(yrs, [2021, 2022])
+
+            # Kiểm tra riêng năm 2021 -> chỉ lấy đúng 28,000,000 (chưa KT đủ 10% -> KHÔNG ĐỦ ĐK UQ!), KHÔNG cộng 90tr của 2022!
+            wb21 = openpyxl.Workbook()
+            ws21 = wb21.active
+            ws21.title = "05-1"
+            ws21.cell(4, 1, 1)
+            ws21.cell(4, 2, "Lê Văn Tách Năm")
+            ws21.cell(4, 3, "8000000077")
+            ws21.cell(4, 6, "[x]")
+            st21 = apply_extra_tms_checks(wb21, tax_year=2021, company_mst="0100000001", multi_income_records=recs, multi_income_requested=True)
+            self.assertEqual(st21["uq_warnings_051"], 1)
+            self.assertEqual(ws21["AE4"].value, 28_000_000)
+            self.assertIn("KHÔNG ĐỦ ĐK UQ", str(ws21["AF4"].value))
+
+            # Kiểm tra riêng năm 2022 -> chỉ lấy đúng 90,000,000 (đã KT đủ 9,000,000 = 10% -> Đủ ĐK UQ!)
+            wb22 = openpyxl.Workbook()
+            ws22 = wb22.active
+            ws22.title = "05-1"
+            ws22.cell(4, 1, 1)
+            ws22.cell(4, 2, "Lê Văn Tách Năm")
+            ws22.cell(4, 3, "8000000077")
+            ws22.cell(4, 6, "[x]")
+            st22 = apply_extra_tms_checks(wb22, tax_year=2022, company_mst="0100000001", multi_income_records=recs, multi_income_requested=True)
+            self.assertEqual(st22["uq_warnings_051"], 0)
+            self.assertEqual(ws22["AE4"].value, 90_000_000)
+            self.assertIn("Đủ ĐK UQ", str(ws22["AF4"].value))
+
 
 if __name__ == "__main__":
     unittest.main()
