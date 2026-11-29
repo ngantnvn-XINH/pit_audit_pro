@@ -727,6 +727,71 @@ class TestPitAuditPro(unittest.TestCase):
             self.assertIn("HỘ KINH DOANH", str(ws3["W4"].value))
             self.assertIn("KHÔNG ĐỦ ĐK GIẢM TRỪ", str(ws3["X5"].value))
 
+    def test_v15_multi_income_multisheet_two_row_header_and_unwithheld_2021(self) -> None:
+        """
+        Khóa cứng chống lỗi báo nhầm '1 nguồn thu nhập' khi:
+        - File TMS Thu nhập nhiều nơi có nhiều sheet (VD: 2020 ở sheet 1, 2021 ở sheet 2)
+        - Tiêu đề gộp 2 tầng + tên cột 'Mã số thuế người nộp thuế' / 'MST CQCT'
+        - Tên file có ngày xuất 20260315 (không được bắt nhầm thành năm 2026!)
+        - Cá nhân ủy quyền có TN nơi khác (kể cả < 2tr như 1.5tr) chưa khấu trừ đủ 10% -> PHẢI báo KHÔNG ĐỦ ĐK UQ!
+        """
+        from pit_workflow import apply_extra_tms_checks
+        from tms_extra_engine import parse_multi_income_files
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mi_path = os.path.join(tmpdir, "ThuNhapNhieuNoi_Xuat_20260315.xlsx")
+            wb_mi = openpyxl.Workbook()
+            ws20 = wb_mi.active
+            ws20.title = "2020"
+            ws20.append(["MST người nộp thuế", "Họ và tên", "MST CQCT", "Tổng TNCT", "Thuế đã khấu trừ"])
+            ws20.append(["8000000099", "Người Năm 2020", "0109999999", 50_000_000, 0])
+
+            # Sheet thứ 2 mới là năm 2021, tiêu đề gộp 2 tầng + dòng đánh số cột (1)(2)...
+            ws21 = wb_mi.create_sheet("2021")
+            ws21.append(["DANH SÁCH THU NHẬP NHIỀU NƠI - KỲ TÍNH THUẾ NĂM 2021"])
+            ws21.append(["STT", "Thông tin cá nhân", "", "", "Tổ chức chi trả", "", "Thu nhập", ""])
+            ws21.append(["", "Mã số thuế người nộp thuế", "Họ và tên", "CCCD", "MST CQCT", "Tên CQCT", "Tổng TNCT", "Thuế đã khấu trừ"])
+            ws21.append(["(1)", "(2)", "(3)", "(4)", "(5)", "(6)", "(7)", "(8)"])
+            # 1. Chính công ty đang kiểm tra (phải loại trừ)
+            ws21.append([1, "8000000011", "Nguyễn Văn Một", "001090000011", "0100000001", "Cty Đang Kiểm Tra", 200_000_000, 5_000_000])
+            # 2. Nơi khác có TN 1.500.000đ (< 2tr) CHƯA khấu trừ 10% -> KHÔNG ĐỦ ĐK UQ!
+            ws21.append([2, "8000000011", "Nguyễn Văn Một", "001090000011", "0108888888", "Cty Khác A", 1_500_000, 0])
+            # 3. Người thứ 2 có TN nơi khác 25.000.000đ CHƯA khấu trừ 10% (MST bị mất số 0 đầu trên Excel!)
+            ws21.append([3, "100000012", "Trần Thị Hai", "001090000012", "0107777777", "Cty Khác B", 25_000_000, 0])
+            wb_mi.save(mi_path)
+
+            recs = parse_multi_income_files([mi_path])
+            recs_2021 = [r for r in recs if r.year == 2021]
+            self.assertEqual(len(recs_2021), 3)
+
+            wb = openpyxl.Workbook()
+            ws1 = wb.active
+            ws1.title = "05-1"
+            ws1.cell(4, 1, 1)
+            ws1.cell(4, 2, "Nguyễn Văn Một")
+            ws1.cell(4, 3, "8000000011")
+            ws1.cell(4, 5, "001090000011")
+            ws1.cell(4, 6, "[X]")
+
+            ws1.cell(5, 1, 2)
+            ws1.cell(5, 2, "Trần Thị Hai")
+            ws1.cell(5, 3, "0100000012")
+            ws1.cell(5, 5, "001090000012")
+            ws1.cell(5, 6, "[X]")
+
+            st = apply_extra_tms_checks(
+                wb,
+                tax_year=2021,
+                company_mst="0100000001",
+                multi_income_records=recs,
+                multi_income_requested=True,
+            )
+            self.assertEqual(st["uq_warnings_051"], 2)
+            self.assertIn("KHÔNG ĐỦ ĐK UQ", str(ws1["AF4"].value))
+            self.assertIn("KHÔNG ĐỦ ĐK UQ", str(ws1["AF5"].value))
+            self.assertEqual(ws1["AE4"].value, 1_500_000)
+            self.assertEqual(ws1["AE5"].value, 25_000_000)
+
 
 if __name__ == "__main__":
     unittest.main()

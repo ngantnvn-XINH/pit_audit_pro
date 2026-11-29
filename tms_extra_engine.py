@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from npt_tms_engine import parse_ym, ym_idx
-from tabular_reader import read_first_sheet_rows
+from tabular_reader import read_tabular_sheets
 from xml_05qtt_parser import clean_mst
 
 
@@ -35,6 +35,31 @@ def _clean_id(val: Any) -> str:
     if s.endswith(".0") and s[:-2].isdigit():
         s = s[:-2]
     return s.replace(" ", "").upper()
+
+
+def _id_match_variants(val: str) -> set:
+    """Sinh tập khóa đối chiếu chống trượt khi Excel làm mất số 0 đầu của MST/CMND/CCCD."""
+    s = _clean_id(val)
+    if not s:
+        return set()
+    out = {s}
+    digits_only = re.sub(r"[^0-9]", "", s)
+    if digits_only and len(digits_only) >= 7:
+        out.add(digits_only)
+        stripped = digits_only.lstrip("0")
+        if len(stripped) >= 7:
+            out.add(stripped)
+        if 7 <= len(digits_only) <= 10:
+            out.add(digits_only.zfill(10))
+        if 9 <= len(digits_only) <= 12:
+            out.add(digits_only.zfill(12))
+    return out
+
+
+def _ids_equal(a: str, b: str) -> bool:
+    va = _id_match_variants(a)
+    vb = _id_match_variants(b)
+    return bool(va and vb and (va & vb))
 
 
 def _to_float(val: Any) -> float:
@@ -67,15 +92,71 @@ def _to_float(val: Any) -> float:
         return 0.0
 
 
-def _extract_year_from_val_or_path(val: Any, file_path: str) -> Optional[int]:
-    s = _clean_text(val)
-    m = re.search(r"\b(20\d{2})\b", s)
+def _extract_year_text(text: str) -> Optional[int]:
+    if not text:
+        return None
+    # Chỉ bắt năm 4 chữ số độc lập (tránh bắt nhầm ngày xuất file dạng 20260315)
+    m = re.search(r"(?:^|[^0-9])(20[12]\d)(?:[^0-9]|$)", text)
     if m:
-        return int(m.group(1))
-    m_fn = re.search(r"(20\d{2})", os.path.basename(file_path))
-    if m_fn:
-        return int(m_fn.group(1))
+        yr = int(m.group(1))
+        if 2010 <= yr <= 2035:
+            return yr
     return None
+
+
+def _extract_sheet_default_year(raw_rows: Sequence[Sequence[Any]], sheet_name: str, file_path: str, hdr_idx: int) -> Optional[int]:
+    """Ưu tiên lấy năm từ: (1) Tên sheet -> (2) Các dòng tiêu đề trên bảng -> (3) Tên file."""
+    y_sheet = _extract_year_text(sheet_name)
+    if y_sheet:
+        return y_sheet
+    for row in raw_rows[:max(hdr_idx, 1)]:
+        line = " ".join(_clean_text(c) for c in row if c is not None)
+        if any(k in line.lower() for k in ("năm", "kỳ tính thuế", "kỳ quyết toán", "quyết toán")):
+            y_hdr = _extract_year_text(line)
+            if y_hdr:
+                return y_hdr
+    return _extract_year_text(os.path.basename(file_path))
+
+
+def _combine_header_rows(raw_rows: Sequence[Sequence[Any]], hdr_idx: int) -> Tuple[List[str], int]:
+    """
+    Hỗ trợ tiêu đề gộp 2 tầng (rất phổ biến ở báo cáo TMS xuất Excel) và tự động bỏ qua dòng đánh số cột (1),(2)...
+    Trả về: (cells_combined_lower, data_start_idx).
+    """
+    cells_r1 = [_clean_text(c).lower() for c in raw_rows[hdr_idx]]
+    data_start = hdr_idx + 1
+    cells_combined = list(cells_r1)
+
+    if hdr_idx + 1 < len(raw_rows):
+        sub_cells = [_clean_text(c).lower() for c in raw_rows[hdr_idx + 1]]
+        sub_hits = sum(
+            1 for sc in sub_cells
+            if sc in ("mst", "mã số thuế", "họ tên", "họ và tên", "cmnd", "cccd", "tnct", "tên", "mã", "số tiền", "thuế")
+            or any(k in sc for k in ("mst", "mã số thuế", "họ tên", "cccd", "cmnd", "thu nhập", "khấu trừ", "định danh", "bảng kê"))
+        )
+        # Không nhầm dòng dữ liệu thật (chứa MST 10 chữ số) thành dòng tiêu đề con
+        has_mst_digits = any(re.fullmatch(r"\d{9,13}", sc.replace("-", "")) for sc in sub_cells if sc)
+        if sub_hits >= 2 and not has_mst_digits:
+            data_start = hdr_idx + 2
+            max_len = max(len(cells_r1), len(sub_cells))
+            last_parent = ""
+            cells_combined = []
+            for ci in range(max_len):
+                p_txt = cells_r1[ci] if ci < len(cells_r1) else ""
+                s_txt = sub_cells[ci] if ci < len(sub_cells) else ""
+                if p_txt:
+                    last_parent = p_txt
+                elif s_txt and last_parent:
+                    p_txt = last_parent
+                cells_combined.append(f"{p_txt} {s_txt}".strip())
+
+    # Bỏ qua dòng chỉ số cột dạng (1), (2), [01], [02]...
+    if data_start < len(raw_rows):
+        chk = [_clean_text(c) for c in raw_rows[data_start] if _clean_text(c)]
+        if chk and all(re.fullmatch(r"[\(\[]?\d{1,2}[\)\]]?", x) for x in chk[:6]):
+            data_start += 1
+
+    return cells_combined, data_start
 
 
 def _parse_date_any(val: Any) -> Optional[datetime.date]:
@@ -136,85 +217,126 @@ class MultiIncomeRecord:
     source_file: str
 
 
+def _infer_bk_from_text(txt: str) -> str:
+    u = (txt or "").upper()
+    if "05-1" in u or "05_1" in u or "05/BK-QTT" in u and "1" in u or "LŨY TIẾN" in u or "LUY TIEN" in u:
+        return "05-1"
+    if "05-2" in u or "05_2" in u or "TOÀN PHẦN" in u or "TOAN PHAN" in u or "10%" in u or "VÃNG LAI" in u:
+        return "05-2"
+    return u.strip()
+
+
 def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
     records: List[MultiIncomeRecord] = []
     for fp in _collect_tabular_paths(paths):
         try:
-            raw_rows = read_first_sheet_rows(fp)
+            sheets_map = read_tabular_sheets(fp)
         except Exception:
             continue
-        if not raw_rows:
+        if not sheets_map:
             continue
 
-        hdr_idx: Optional[int] = None
-        cmap: Dict[str, int] = {}
-        for idx, row in enumerate(raw_rows[:30]):
-            cells = [_clean_text(c).lower() for c in row]
-            has_mst = any("mst" in c or "mã số thuế" in c or "số định danh" in c or "cccd" in c for c in cells)
-            has_inc = any(
-                k in c
-                for c in cells
-                for k in ("thu nhập", "tnct", "chi trả", "tổ chức", "khấu trừ", "bảng kê", "05-1", "05-2")
-            )
-            if has_mst and has_inc:
-                hdr_idx = idx
-                for ci, h in enumerate(cells):
-                    if any(k in h for k in ("mst tổ chức", "mst đơn vị", "mst chi trả", "mst cơ quan", "mst tcct", "mst cty", "mã số thuế tổ chức", "mã số thuế đơn vị")):
-                        cmap.setdefault("mst_tcct", ci)
-                    elif any(k in h for k in ("tên tổ chức", "tên đơn vị", "tên cơ quan", "nơi chi trả", "tên tcct", "đơn vị chi trả")):
-                        cmap.setdefault("ten_tcct", ci)
-                    elif any(k in h for k in ("mst cá nhân", "mst nnt", "mã số thuế cá nhân", "mã số thuế nnt")) or h in ("mst", "mã số thuế"):
-                        cmap.setdefault("mst_nnt", ci)
-                    elif any(k in h for k in ("cccd", "cmnd", "định danh", "số giấy tờ")):
-                        cmap.setdefault("cccd", ci)
-                    elif any(k in h for k in ("họ và tên", "họ tên", "tên cá nhân", "tên nnt")):
-                        cmap.setdefault("ho_ten", ci)
-                    elif any(k in h for k in ("bảng kê", "mẫu bk", "loại bk", "mẫu tk", "loại thu nhập", "biểu thuế")):
-                        cmap.setdefault("loai_bk", ci)
-                    elif any(k in h for k in ("năm", "kỳ tính thuế", "kỳ quyết toán", "kỳ kk")):
-                        cmap.setdefault("nam", ci)
-                    elif any(k in h for k in ("thuế đã khấu trừ", "số thuế đã khấu trừ", "thuế khấu trừ", "thuế tncn")):
-                        cmap.setdefault("thue_kt", ci)
-                    elif any(k in h for k in ("tổng tnct", "thu nhập chịu thuế", "tổng thu nhập", "tnct", "thu nhập")):
-                        cmap.setdefault("tnct", ci)
-                break
-
-        if hdr_idx is None:
-            continue
-
-        def _g(row: Sequence[Any], k: str) -> Any:
-            ci = cmap.get(k)
-            return row[ci] if (ci is not None and ci < len(row)) else None
-
-        for row in raw_rows[hdr_idx + 1:]:
-            mst_nnt = clean_mst(_g(row, "mst_nnt"))
-            cccd = _clean_id(_g(row, "cccd"))
-            ho_ten = _clean_text(_g(row, "ho_ten"))
-            if not mst_nnt and not cccd and not ho_ten:
+        for sname, raw_rows in sheets_map.items():
+            if not raw_rows:
                 continue
-            if "TỔNG CỘNG" in (ho_ten + " " + _clean_text(row[0] if row else "")).upper():
-                continue
-            bk_raw = _clean_text(_g(row, "loai_bk")).upper()
-            if "05-1" in bk_raw or "05_1" in bk_raw or "LŨY TIẾN" in bk_raw or "LUY TIEN" in bk_raw:
-                loai_bk = "05-1"
-            elif "05-2" in bk_raw or "05_2" in bk_raw or "TOÀN PHẦN" in bk_raw or "TOAN PHAN" in bk_raw or "10%" in bk_raw:
-                loai_bk = "05-2"
-            else:
-                loai_bk = bk_raw
-            records.append(
-                MultiIncomeRecord(
-                    mst_nnt=mst_nnt,
-                    cccd=cccd,
-                    ho_ten=ho_ten,
-                    mst_tcct=clean_mst(_g(row, "mst_tcct")),
-                    ten_tcct=_clean_text(_g(row, "ten_tcct")),
-                    loai_bk=loai_bk,
-                    year=_extract_year_from_val_or_path(_g(row, "nam"), fp),
-                    tnct=_to_float(_g(row, "tnct")),
-                    thue_kt=_to_float(_g(row, "thue_kt")),
-                    source_file=os.path.basename(fp),
+
+            hdr_idx: Optional[int] = None
+            data_start_idx: int = 0
+            cmap: Dict[str, int] = {}
+            for idx, row in enumerate(raw_rows[:35]):
+                cells_combined, d_start = _combine_header_rows(raw_rows, idx)
+                has_mst = any(
+                    k in c
+                    for c in cells_combined
+                    for k in ("mst", "mã số thuế", "mã st", "số định danh", "cccd", "cmnd", "tin")
                 )
-            )
+                has_inc = any(
+                    k in c
+                    for c in cells_combined
+                    for k in ("thu nhập", "tnct", "chi trả", "tổ chức", "khấu trừ", "bảng kê", "05-1", "05-2", "cqct", "tcct", "đvct")
+                )
+                if has_mst and has_inc:
+                    hdr_idx = idx
+                    data_start_idx = d_start
+                    unassigned_mst_cols: List[int] = []
+                    for ci, h in enumerate(cells_combined):
+                        if any(k in h for k in (
+                            "mst tổ chức", "mã số thuế tổ chức", "mst đơn vị", "mã số thuế đơn vị",
+                            "mst chi trả", "mã số thuế chi trả", "mst cơ quan", "mã số thuế cơ quan",
+                            "mst tcct", "mst_tcct", "mst cqct", "mã số thuế cqct", "mst_cqct",
+                            "mst đvct", "mst dvct", "mst cty", "mst công ty", "mst doanh nghiệp", "mst dn",
+                            "tin tổ chức", "tin cqct", "tổ chức chi trả mst", "đơn vị chi trả mst",
+                        )):
+                            cmap.setdefault("mst_tcct", ci)
+                        elif any(k in h for k in (
+                            "tên tổ chức", "tên đơn vị", "tên cơ quan", "nơi chi trả",
+                            "tên tcct", "tên cqct", "tên đvct", "đơn vị chi trả",
+                            "tổ chức chi trả", "tên công ty", "tên doanh nghiệp",
+                        )):
+                            cmap.setdefault("ten_tcct", ci)
+                        elif any(k in h for k in (
+                            "mst cá nhân", "mã số thuế cá nhân", "mst nnt", "mã số thuế nnt",
+                            "mst người nộp thuế", "mã số thuế người nộp thuế", "mst_nnt",
+                            "mst cn", "mã số thuế cn", "mst người lao động", "mst nld",
+                            "cá nhân mst", "người nộp thuế mst", "tin cá nhân",
+                        )) or h in ("mst", "mã số thuế", "mã st", "số mst", "tin"):
+                            cmap.setdefault("mst_nnt", ci)
+                        elif any(k in h for k in ("cccd", "cmnd", "định danh", "số giấy tờ", "giấy tờ tùy thân", "hộ chiếu", "passport")):
+                            cmap.setdefault("cccd", ci)
+                        elif any(k in h for k in ("họ và tên", "họ tên", "tên cá nhân", "tên nnt", "tên người nộp thuế", "tên người lao động")):
+                            cmap.setdefault("ho_ten", ci)
+                        elif any(k in h for k in ("bảng kê", "mẫu bk", "loại bk", "mẫu tk", "loại thu nhập", "biểu thuế", "phụ lục", "loại tờ khai")):
+                            cmap.setdefault("loai_bk", ci)
+                        elif any(k in h for k in ("năm", "kỳ tính thuế", "kỳ quyết toán", "kỳ kk")):
+                            cmap.setdefault("nam", ci)
+                        elif any(k in h for k in ("thuế đã khấu trừ", "số thuế đã khấu trừ", "thuế khấu trừ", "số thuế khấu trừ", "thuế tncn", "đã khấu trừ", "số thuế kt")):
+                            cmap.setdefault("thue_kt", ci)
+                        elif any(k in h for k in ("tổng tnct", "tổng số tnct", "thu nhập chịu thuế", "tổng thu nhập", "tnct", "thu nhập", "số tiền chi trả")):
+                            cmap.setdefault("tnct", ci)
+                        elif "mst" in h or "mã số thuế" in h:
+                            unassigned_mst_cols.append(ci)
+                    # Fallback an toàn: nếu chưa bắt được mst_nnt nhưng còn cột chứa 'mst'/'mã số thuế' khác mst_tcct
+                    if "mst_nnt" not in cmap and unassigned_mst_cols:
+                        cmap["mst_nnt"] = unassigned_mst_cols[0]
+                    break
+
+            if hdr_idx is None:
+                continue
+
+            sheet_default_year = _extract_sheet_default_year(raw_rows, sname, fp, hdr_idx)
+            sheet_default_bk = _infer_bk_from_text(f"{sname} {os.path.basename(fp)}")
+            if sheet_default_bk not in ("05-1", "05-2"):
+                sheet_default_bk = ""
+
+            def _g(row: Sequence[Any], k: str) -> Any:
+                ci = cmap.get(k)
+                return row[ci] if (ci is not None and ci < len(row)) else None
+
+            for row in raw_rows[data_start_idx:]:
+                mst_nnt = clean_mst(_g(row, "mst_nnt"))
+                cccd = _clean_id(_g(row, "cccd"))
+                ho_ten = _clean_text(_g(row, "ho_ten"))
+                if not mst_nnt and not cccd and not ho_ten:
+                    continue
+                if "TỔNG CỘNG" in (ho_ten + " " + _clean_text(row[0] if row else "")).upper():
+                    continue
+                bk_raw = _clean_text(_g(row, "loai_bk"))
+                loai_bk = _infer_bk_from_text(bk_raw) if bk_raw else sheet_default_bk
+                row_yr = _extract_year_text(_clean_text(_g(row, "nam"))) or sheet_default_year
+                records.append(
+                    MultiIncomeRecord(
+                        mst_nnt=mst_nnt,
+                        cccd=cccd,
+                        ho_ten=ho_ten,
+                        mst_tcct=clean_mst(_g(row, "mst_tcct")),
+                        ten_tcct=_clean_text(_g(row, "ten_tcct")),
+                        loai_bk=loai_bk,
+                        year=row_yr,
+                        tnct=_to_float(_g(row, "tnct")),
+                        thue_kt=_to_float(_g(row, "thue_kt")),
+                        source_file=f"{os.path.basename(fp)}[{sname}]",
+                    )
+                )
     return records
 
 
@@ -233,11 +355,16 @@ def evaluate_multi_income_for_person(
     for rec in all_records:
         if tax_year and rec.year and rec.year != tax_year:
             continue
-        id_match = (bool(c_mst) and rec.mst_nnt == c_mst) or (bool(c_id) and rec.cccd == c_id)
+        id_match = (
+            _ids_equal(c_mst, rec.mst_nnt)
+            or _ids_equal(c_id, rec.cccd)
+            or _ids_equal(c_mst, rec.cccd)
+            or _ids_equal(c_id, rec.mst_nnt)
+        )
         if not id_match:
             continue
         # Loại trừ chính công ty đang kiểm tra (nếu file có MST tổ chức chi trả)
-        if comp and rec.mst_tcct and rec.mst_tcct == comp:
+        if comp and rec.mst_tcct and _ids_equal(rec.mst_tcct, comp):
             continue
         matched.append(rec)
     return matched
@@ -280,75 +407,81 @@ def parse_npt_directory_files(paths: Sequence[str]) -> List[NptDirectoryRecord]:
     records: List[NptDirectoryRecord] = []
     for fp in _collect_tabular_paths(paths):
         try:
-            raw_rows = read_first_sheet_rows(fp)
+            sheets_map = read_tabular_sheets(fp)
         except Exception:
             continue
-        if not raw_rows:
+        if not sheets_map:
             continue
 
-        hdr_idx: Optional[int] = None
-        cmap: Dict[str, int] = {}
-        for idx, row in enumerate(raw_rows[:30]):
-            cells = [_clean_text(c).lower() for c in row]
-            has_id = any("mst" in c or "mã số thuế" in c or "cccd" in c or "cmnd" in c or "định danh" in c for c in cells)
-            has_dir = any(
-                k in c
-                for c in cells
-                for k in ("trạng thái", "tình trạng", "loại nnt", "loại hình", "hộ kinh doanh", "ngành nghề", "danh bạ", "ngày cấp")
-            )
-            if has_id and has_dir:
-                hdr_idx = idx
-                for ci, h in enumerate(cells):
-                    if any(k in h for k in ("mst npt", "mst", "mã số thuế")):
-                        cmap.setdefault("mst", ci)
-                    elif any(k in h for k in ("cccd", "cmnd", "định danh", "số giấy tờ")):
-                        cmap.setdefault("cccd", ci)
-                    elif any(k in h for k in ("họ tên", "họ và tên", "tên npt", "tên nnt", "tên người")):
-                        cmap.setdefault("ho_ten", ci)
-                    elif any(k in h for k in ("loại nnt", "loại hình", "đối tượng", "phân loại", "ngành nghề", "hình thức")):
-                        cmap.setdefault("loai_nnt", ci)
-                    elif any(k in h for k in ("trạng thái", "tình trạng")):
-                        cmap.setdefault("trang_thai", ci)
-                    elif any(k in h for k in ("ngày cấp", "ngày bắt đầu", "ngày hoạt động", "từ ngày", "ngày tạo")):
-                        cmap.setdefault("ngay_bd", ci)
-                    elif any(k in h for k in ("ngày đóng", "ngày chấm dứt", "ngày ngừng", "đến ngày")):
-                        cmap.setdefault("ngay_kt", ci)
-                break
-
-        if hdr_idx is None:
-            continue
-
-        def _g(row: Sequence[Any], k: str) -> Any:
-            ci = cmap.get(k)
-            return row[ci] if (ci is not None and ci < len(row)) else None
-
-        for row in raw_rows[hdr_idx + 1:]:
-            mst = clean_mst(_g(row, "mst"))
-            cccd = _clean_id(_g(row, "cccd"))
-            ho_ten = _clean_text(_g(row, "ho_ten"))
-            if not mst and not cccd and not ho_ten:
+        for sname, raw_rows in sheets_map.items():
+            if not raw_rows:
                 continue
-            loai = _clean_text(_g(row, "loai_nnt"))
-            tt = _clean_text(_g(row, "trang_thai"))
-            raw_line = " ".join(_clean_text(x) for x in row if x is not None)
-            ngay_bd = _parse_date_any(_g(row, "ngay_bd"))
-            ngay_kt = _parse_date_any(_g(row, "ngay_kt"))
-            is_hkd = _looks_like_hkd(loai, tt, raw_line)
-            is_active = not _looks_like_inactive(tt)
-            records.append(
-                NptDirectoryRecord(
-                    mst=mst,
-                    cccd=cccd,
-                    ho_ten=ho_ten,
-                    loai_nnt=loai,
-                    trang_thai=tt,
-                    is_hkd=is_hkd,
-                    is_active=is_active,
-                    ngay_bd=ngay_bd,
-                    ngay_kt=ngay_kt,
-                    source_file=os.path.basename(fp),
+
+            hdr_idx: Optional[int] = None
+            data_start_idx: int = 0
+            cmap: Dict[str, int] = {}
+            for idx, row in enumerate(raw_rows[:35]):
+                cells, d_start = _combine_header_rows(raw_rows, idx)
+                has_id = any("mst" in c or "mã số thuế" in c or "cccd" in c or "cmnd" in c or "định danh" in c for c in cells)
+                has_dir = any(
+                    k in c
+                    for c in cells
+                    for k in ("trạng thái", "tình trạng", "loại nnt", "loại hình", "hộ kinh doanh", "ngành nghề", "danh bạ", "ngày cấp")
                 )
-            )
+                if has_id and has_dir:
+                    hdr_idx = idx
+                    data_start_idx = d_start
+                    for ci, h in enumerate(cells):
+                        if any(k in h for k in ("mst npt", "mst", "mã số thuế")):
+                            cmap.setdefault("mst", ci)
+                        elif any(k in h for k in ("cccd", "cmnd", "định danh", "số giấy tờ")):
+                            cmap.setdefault("cccd", ci)
+                        elif any(k in h for k in ("họ tên", "họ và tên", "tên npt", "tên nnt", "tên người")):
+                            cmap.setdefault("ho_ten", ci)
+                        elif any(k in h for k in ("loại nnt", "loại hình", "đối tượng", "phân loại", "ngành nghề", "hình thức")):
+                            cmap.setdefault("loai_nnt", ci)
+                        elif any(k in h for k in ("trạng thái", "tình trạng")):
+                            cmap.setdefault("trang_thai", ci)
+                        elif any(k in h for k in ("ngày cấp", "ngày bắt đầu", "ngày hoạt động", "từ ngày", "ngày tạo")):
+                            cmap.setdefault("ngay_bd", ci)
+                        elif any(k in h for k in ("ngày đóng", "ngày chấm dứt", "ngày ngừng", "đến ngày")):
+                            cmap.setdefault("ngay_kt", ci)
+                    break
+
+            if hdr_idx is None:
+                continue
+
+            def _g(row: Sequence[Any], k: str) -> Any:
+                ci = cmap.get(k)
+                return row[ci] if (ci is not None and ci < len(row)) else None
+
+            for row in raw_rows[data_start_idx:]:
+                mst = clean_mst(_g(row, "mst"))
+                cccd = _clean_id(_g(row, "cccd"))
+                ho_ten = _clean_text(_g(row, "ho_ten"))
+                if not mst and not cccd and not ho_ten:
+                    continue
+                loai = _clean_text(_g(row, "loai_nnt"))
+                tt = _clean_text(_g(row, "trang_thai"))
+                raw_line = " ".join(_clean_text(x) for x in row if x is not None)
+                ngay_bd = _parse_date_any(_g(row, "ngay_bd"))
+                ngay_kt = _parse_date_any(_g(row, "ngay_kt"))
+                is_hkd = _looks_like_hkd(loai, tt, raw_line)
+                is_active = not _looks_like_inactive(tt)
+                records.append(
+                    NptDirectoryRecord(
+                        mst=mst,
+                        cccd=cccd,
+                        ho_ten=ho_ten,
+                        loai_nnt=loai,
+                        trang_thai=tt,
+                        is_hkd=is_hkd,
+                        is_active=is_active,
+                        ngay_bd=ngay_bd,
+                        ngay_kt=ngay_kt,
+                        source_file=f"{os.path.basename(fp)}[{sname}]",
+                    )
+                )
     return records
 
 
@@ -409,61 +542,70 @@ def parse_npt_income_files(paths: Sequence[str]) -> List[NptIncomeRecord]:
     records: List[NptIncomeRecord] = []
     for fp in _collect_tabular_paths(paths):
         try:
-            raw_rows = read_first_sheet_rows(fp)
+            sheets_map = read_tabular_sheets(fp)
         except Exception:
             continue
-        if not raw_rows:
+        if not sheets_map:
             continue
 
-        hdr_idx: Optional[int] = None
-        cmap: Dict[str, int] = {}
-        for idx, row in enumerate(raw_rows[:30]):
-            cells = [_clean_text(c).lower() for c in row]
-            has_id = any("mst" in c or "mã số thuế" in c or "cccd" in c or "cmnd" in c or "định danh" in c for c in cells)
-            has_inc = any(k in c for c in cells for k in ("thu nhập", "tnct", "doanh thu", "số tiền"))
-            if has_id and has_inc:
-                hdr_idx = idx
-                for ci, h in enumerate(cells):
-                    if any(k in h for k in ("mst npt", "mst người phụ thuộc")) or (h in ("mst", "mã số thuế") and "mst" not in cmap):
-                        cmap["mst_npt"] = ci
-                    elif any(k in h for k in ("cccd", "cmnd", "định danh", "số giấy tờ")):
-                        cmap.setdefault("cccd", ci)
-                    elif any(k in h for k in ("tên npt", "họ tên npt", "họ và tên", "họ tên")):
-                        cmap.setdefault("ho_ten", ci)
-                    elif any(k in h for k in ("năm", "kỳ tính thuế", "kỳ quyết toán")):
-                        cmap.setdefault("nam", ci)
-                    elif any(k in h for k in ("tổng tnct", "thu nhập chịu thuế", "tổng thu nhập", "thu nhập", "doanh thu", "số tiền")):
-                        cmap.setdefault("tong_tn", ci)
-                    elif any(k in h for k in ("đơn vị", "tổ chức", "nơi chi trả")):
-                        cmap.setdefault("noi_chi_tra", ci)
-                break
-
-        if hdr_idx is None:
-            continue
-
-        def _g(row: Sequence[Any], k: str) -> Any:
-            ci = cmap.get(k)
-            return row[ci] if (ci is not None and ci < len(row)) else None
-
-        for row in raw_rows[hdr_idx + 1:]:
-            mst = clean_mst(_g(row, "mst_npt"))
-            cccd = _clean_id(_g(row, "cccd"))
-            ho_ten = _clean_text(_g(row, "ho_ten"))
-            if not mst and not cccd and not ho_ten:
+        for sname, raw_rows in sheets_map.items():
+            if not raw_rows:
                 continue
-            if "TỔNG CỘNG" in (ho_ten + " " + _clean_text(row[0] if row else "")).upper():
+
+            hdr_idx: Optional[int] = None
+            data_start_idx: int = 0
+            cmap: Dict[str, int] = {}
+            for idx, row in enumerate(raw_rows[:35]):
+                cells, d_start = _combine_header_rows(raw_rows, idx)
+                has_id = any("mst" in c or "mã số thuế" in c or "cccd" in c or "cmnd" in c or "định danh" in c for c in cells)
+                has_inc = any(k in c for c in cells for k in ("thu nhập", "tnct", "doanh thu", "số tiền"))
+                if has_id and has_inc:
+                    hdr_idx = idx
+                    data_start_idx = d_start
+                    for ci, h in enumerate(cells):
+                        if any(k in h for k in ("mst npt", "mst người phụ thuộc")) or (h in ("mst", "mã số thuế") and "mst_npt" not in cmap):
+                            cmap["mst_npt"] = ci
+                        elif any(k in h for k in ("cccd", "cmnd", "định danh", "số giấy tờ")):
+                            cmap.setdefault("cccd", ci)
+                        elif any(k in h for k in ("tên npt", "họ tên npt", "họ và tên", "họ tên")):
+                            cmap.setdefault("ho_ten", ci)
+                        elif any(k in h for k in ("năm", "kỳ tính thuế", "kỳ quyết toán")):
+                            cmap.setdefault("nam", ci)
+                        elif any(k in h for k in ("tổng tnct", "thu nhập chịu thuế", "tổng thu nhập", "thu nhập", "doanh thu", "số tiền")):
+                            cmap.setdefault("tong_tn", ci)
+                        elif any(k in h for k in ("đơn vị", "tổ chức", "nơi chi trả")):
+                            cmap.setdefault("noi_chi_tra", ci)
+                    break
+
+            if hdr_idx is None:
                 continue
-            records.append(
-                NptIncomeRecord(
-                    mst_npt=mst,
-                    cccd=cccd,
-                    ho_ten=ho_ten,
-                    year=_extract_year_from_val_or_path(_g(row, "nam"), fp),
-                    tong_tn=_to_float(_g(row, "tong_tn")),
-                    noi_chi_tra=_clean_text(_g(row, "noi_chi_tra")),
-                    source_file=os.path.basename(fp),
+
+            sheet_default_year = _extract_sheet_default_year(raw_rows, sname, fp, hdr_idx)
+
+            def _g(row: Sequence[Any], k: str) -> Any:
+                ci = cmap.get(k)
+                return row[ci] if (ci is not None and ci < len(row)) else None
+
+            for row in raw_rows[data_start_idx:]:
+                mst = clean_mst(_g(row, "mst_npt"))
+                cccd = _clean_id(_g(row, "cccd"))
+                ho_ten = _clean_text(_g(row, "ho_ten"))
+                if not mst and not cccd and not ho_ten:
+                    continue
+                if "TỔNG CỘNG" in (ho_ten + " " + _clean_text(row[0] if row else "")).upper():
+                    continue
+                row_yr = _extract_year_text(_clean_text(_g(row, "nam"))) or sheet_default_year
+                records.append(
+                    NptIncomeRecord(
+                        mst_npt=mst,
+                        cccd=cccd,
+                        ho_ten=ho_ten,
+                        year=row_yr,
+                        tong_tn=_to_float(_g(row, "tong_tn")),
+                        noi_chi_tra=_clean_text(_g(row, "noi_chi_tra")),
+                        source_file=f"{os.path.basename(fp)}[{sname}]",
+                    )
                 )
-            )
     return records
 
 
@@ -488,7 +630,7 @@ def check_npt_income_threshold(
     for rec in income_records:
         if tax_year and rec.year and rec.year != tax_year:
             continue
-        if (m_npt and rec.mst_npt == m_npt) or (g_npt and rec.cccd == g_npt):
+        if _ids_equal(m_npt, rec.mst_npt) or _ids_equal(g_npt, rec.cccd):
             total_inc += rec.tong_tn
 
     if total_inc <= 0:

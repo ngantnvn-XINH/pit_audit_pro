@@ -750,6 +750,21 @@ def add_quick_test_formulas_051_052(
     return counts
 
 
+def _extract_company_mst_from_wb(wb: openpyxl.Workbook) -> str:
+    """Đọc MST tổ chức chi trả ngay trên sheet 'TK' nếu caller chưa truyền company_mst."""
+    if "TK" not in wb.sheetnames:
+        return ""
+    ws = wb["TK"]
+    for r in range(1, min(ws.max_row, 25) + 1):
+        row_vals = [_clean_text(ws.cell(r, c).value) for c in range(1, min(ws.max_column, 12) + 1)]
+        row_txt = " ".join(row_vals)
+        if any(k in row_txt.lower() for k in ("mã số thuế", "mst")):
+            m = re.search(r"\b(\d{10}(?:-\d{3})?)\b", row_txt)
+            if m:
+                return clean_mst(m.group(1))
+    return ""
+
+
 def apply_extra_tms_checks(
     wb: openpyxl.Workbook,
     tax_year: Optional[int] = None,
@@ -757,6 +772,7 @@ def apply_extra_tms_checks(
     multi_income_records: Optional[Sequence[MultiIncomeRecord]] = None,
     npt_dir_records: Optional[Sequence[NptDirectoryRecord]] = None,
     npt_income_records: Optional[Sequence[NptIncomeRecord]] = None,
+    multi_income_requested: bool = False,
 ) -> Dict[str, int]:
     """
     Đối chiếu 3 nguồn dữ liệu nâng cao từ TMS trực tiếp lên các sheet:
@@ -767,6 +783,7 @@ def apply_extra_tms_checks(
     yr = tax_year or 2024
     policy = get_policy_for_year(yr)
     self_yr = policy.self_deduction_annual
+    comp_mst = clean_mst(company_mst) or _extract_company_mst_from_wb(wb)
 
     f_hdr = Font(name="Calibri", size=9, bold=True, color="FFFFFF")
     f_code = Font(name="Calibri", size=9, italic=True, color="1F4E78")
@@ -785,9 +802,12 @@ def apply_extra_tms_checks(
     NUM = "#,##0"
 
     summary = {"uq_warnings_051": 0, "kt10_warnings_052": 0, "hkd_warnings_053": 0, "npt_inc_warnings_053": 0}
+    has_mi_for_year = bool(multi_income_records) and any(
+        (r.year is None or r.year == yr) for r in multi_income_records
+    )
 
     # 1. ĐỐI CHIẾU THU NHẬP NHIỀU NƠI LÊN 05-1 (AE..AF) & 05-2 (R..S)
-    if multi_income_records:
+    if multi_income_records or multi_income_requested:
         if "05-1" in wb.sheetnames:
             ws1 = wb["05-1"]
             if "AE1:AF1" not in [str(m) for m in ws1.merged_cells.ranges]:
@@ -801,7 +821,7 @@ def apply_extra_tms_checks(
                 c1.border = b_thin
             for cc, title, code, w in (
                 (31, "TNCT nơi khác\n(TMS)", "[T8]", 18),
-                (32, "Cảnh báo Ủy quyền QT\n(Thu nhập nhiều nơi)", "[T9]", 42),
+                (32, "Cảnh báo Ủy quyền QT\n(Thu nhập nhiều nơi)", "[T9]", 46),
             ):
                 c2 = ws1.cell(2, cc, title)
                 c2.font = f_hdr
@@ -824,11 +844,31 @@ def apply_extra_tms_checks(
                 cccd = _clean_id(ws1.cell(r, 5).value)
                 f_val = _clean_text(ws1.cell(r, 6).value).upper()
                 is_uq = f_val in ("[X]", "X", "TRUE", "1")
-                others = evaluate_multi_income_for_person(mst, cccd, company_mst, yr, multi_income_records)
+
+                if not has_mi_for_year:
+                    c_tn = ws1.cell(r, 31, 0)
+                    c_tn.number_format = NUM
+                    c_tn.alignment = al_r
+                    c_tn.font = f_reg
+                    c_tn.border = b_thin
+                    c_msg = ws1.cell(r, 32, f"CẢNH BÁO: KHÔNG ĐỌC ĐƯỢC DỮ LIỆU TMS NĂM {yr} (KT ĐỊNH DẠNG/CỘT NĂM)")
+                    c_msg.alignment = al_l
+                    c_msg.font = f_bold
+                    c_msg.border = b_thin
+                    c_msg.fill = fill_warn
+                    continue
+
+                others = evaluate_multi_income_for_person(mst, cccd, comp_mst, yr, multi_income_records or ())
                 other_tn = sum(x.tnct for x in others)
+                other_kt = sum(x.thue_kt for x in others)
                 other_cnt = len(others)
                 has_other_051 = any(x.loai_bk == "05-1" for x in others)
-                has_unwithheld_052 = any(x.loai_bk != "05-1" and x.tnct >= 2_000_000 and x.thue_kt + 1000 < round(x.tnct * 0.1) for x in others)
+                # Chuẩn Điểm d.2 K6 Đ8 NĐ 126/2020/NĐ-CP: MỌI khoản TN vãng lai nơi khác (tnct > 0)
+                # chưa khấu trừ đủ 10% đều KHÔNG đủ điều kiện Ủy quyền QT (không giới hạn >= 2tr!)
+                has_unwithheld_052 = any(
+                    x.loai_bk != "05-1" and x.tnct > 0 and x.thue_kt + 1000 < round(x.tnct * 0.1)
+                    for x in others
+                )
 
                 c_tn = ws1.cell(r, 31, round(other_tn))
                 c_tn.number_format = NUM
@@ -839,18 +879,18 @@ def apply_extra_tms_checks(
                 is_err = False
                 if is_uq and other_cnt > 0:
                     if has_other_051:
-                        msg = f"KHÔNG ĐỦ ĐK UQ: Có TN 05-1 tại nơi khác ({other_cnt} nơi, {other_tn:,.0f} đ)"
+                        msg = f"KHÔNG ĐỦ ĐK UQ: Có TN 05-1 tại nơi khác ({other_cnt} nơi, TN {other_tn:,.0f} đ)"
                         is_err = True
                     elif other_tn > 120_000_000:
                         msg = f"KHÔNG ĐỦ ĐK UQ: TN vãng lai nơi khác {other_tn:,.0f} đ > 120tr/năm"
                         is_err = True
                     elif has_unwithheld_052:
-                        msg = f"KHÔNG ĐỦ ĐK UQ: TN nơi khác ({other_tn:,.0f} đ) chưa khấu trừ đủ 10%"
+                        msg = f"KHÔNG ĐỦ ĐK UQ: TN nơi khác {other_tn:,.0f} đ chưa KT đủ 10% (đã KT: {other_kt:,.0f} đ)"
                         is_err = True
                     else:
-                        msg = f"Đủ ĐK UQ (Vãng lai nơi khác {other_tn:,.0f} đ ≤ 120tr đã KT 10%)"
+                        msg = f"Đủ ĐK UQ (Vãng lai nơi khác {other_tn:,.0f} đ ≤ 120tr đã KT 10%: {other_kt:,.0f} đ)"
                 elif other_cnt > 0:
-                    msg = f"Có TN tại {other_cnt} nơi khác ({other_tn:,.0f} đ - Không UQ)"
+                    msg = f"Có TN tại {other_cnt} nơi khác ({other_tn:,.0f} đ, đã KT {other_kt:,.0f} đ - Không UQ)"
                 else:
                     msg = "1 nguồn thu nhập"
 
@@ -906,7 +946,19 @@ def apply_extra_tms_checks(
                 is_nonres = _clean_text(ws2.cell(r, 6).value).upper() in ("[X]", "X", "TRUE", "1")
                 here_tn = float(ws2.cell(r, 7).value or 0)
                 here_kt = float(ws2.cell(r, 11).value or 0)
-                others = evaluate_multi_income_for_person(mst, cccd, company_mst, yr, multi_income_records)
+                if not has_mi_for_year:
+                    c_tn = ws2.cell(r, 18, 0)
+                    c_tn.number_format = NUM
+                    c_tn.alignment = al_r
+                    c_tn.font = f_reg
+                    c_tn.border = b_thin
+                    c_msg = ws2.cell(r, 19, f"CẢNH BÁO: KHÔNG ĐỌC ĐƯỢC DỮ LIỆU TMS NĂM {yr} (KT ĐỊNH DẠNG/CỘT NĂM)")
+                    c_msg.alignment = al_l
+                    c_msg.font = f_bold
+                    c_msg.border = b_thin
+                    c_msg.fill = fill_warn
+                    continue
+                others = evaluate_multi_income_for_person(mst, cccd, comp_mst, yr, multi_income_records or ())
                 other_tn = sum(x.tnct for x in others)
                 other_cnt = len(others)
                 tot_all_tn = here_tn + other_tn
@@ -1086,7 +1138,7 @@ def export_yearly_tncn_with_audit(
         else:
             stats_by_year[yr] = {"total_rows": 0, "matched": 0, "total_diff_months": 0, "total_disallowed_amount": 0}
 
-        if multi_inc_records or npt_dir_records or npt_inc_records:
+        if multi_inc_records or npt_dir_records or npt_inc_records or multi_income_paths:
             extra_st = apply_extra_tms_checks(
                 wb,
                 tax_year=d.year,
@@ -1094,6 +1146,7 @@ def export_yearly_tncn_with_audit(
                 multi_income_records=multi_inc_records,
                 npt_dir_records=npt_dir_records,
                 npt_income_records=npt_inc_records,
+                multi_income_requested=bool(multi_income_paths),
             )
             stats_by_year[yr].update(extra_st)
 
@@ -1129,13 +1182,14 @@ def reconcile_existing_tncn_excel(
     multi_inc = parse_multi_income_files(multi_income_paths) if multi_income_paths else []
     npt_dir = parse_npt_directory_files(npt_dir_paths) if npt_dir_paths else []
     npt_inc = parse_npt_income_files(npt_income_paths) if npt_income_paths else []
-    if multi_inc or npt_dir or npt_inc:
+    if multi_inc or npt_dir or npt_inc or multi_income_paths:
         extra_st = apply_extra_tms_checks(
             wb,
             tax_year=tax_year,
             multi_income_records=multi_inc,
             npt_dir_records=npt_dir,
             npt_income_records=npt_inc,
+            multi_income_requested=bool(multi_income_paths),
         )
         stats.update(extra_st)
     wb.save(excel_path)
