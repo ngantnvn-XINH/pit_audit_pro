@@ -881,10 +881,13 @@ def apply_extra_tms_checks(
                     if has_other_051:
                         msg = f"KHÔNG ĐỦ ĐK UQ: Có TN 05-1 tại nơi khác ({other_cnt} nơi, TN {other_tn:,.0f} đ)"
                         is_err = True
+                    elif other_tn <= 0:
+                        msg = f"CẦN KT UQ: Có tên tại {other_cnt} nơi khác trên TMS (TNCT=0, kiểm tra cột tiền file TMS)"
+                        is_err = True
                     elif other_tn > 120_000_000:
                         msg = f"KHÔNG ĐỦ ĐK UQ: TN vãng lai nơi khác {other_tn:,.0f} đ > 120tr/năm"
                         is_err = True
-                    elif has_unwithheld_052:
+                    elif has_unwithheld_052 or other_kt <= 0:
                         msg = f"KHÔNG ĐỦ ĐK UQ: TN nơi khác {other_tn:,.0f} đ chưa KT đủ 10% (đã KT: {other_kt:,.0f} đ)"
                         is_err = True
                     else:

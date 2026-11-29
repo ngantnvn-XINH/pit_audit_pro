@@ -289,9 +289,14 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                             cmap.setdefault("loai_bk", ci)
                         elif any(k in h for k in ("năm", "kỳ tính thuế", "kỳ quyết toán", "kỳ kk")):
                             cmap.setdefault("nam", ci)
-                        elif any(k in h for k in ("thuế đã khấu trừ", "số thuế đã khấu trừ", "thuế khấu trừ", "số thuế khấu trừ", "thuế tncn", "đã khấu trừ", "số thuế kt")):
+                        elif (
+                            any(k in h for k in ("thuế đã khấu trừ", "số thuế đã khấu trừ", "thuế khấu trừ", "số thuế khấu trừ", "tncn đã khấu trừ", "đã khấu trừ", "số thuế kt"))
+                            or ("thuế tncn" in h and "thu nhập" not in h and "tnct" not in h)
+                        ):
                             cmap.setdefault("thue_kt", ci)
-                        elif any(k in h for k in ("tổng tnct", "tổng số tnct", "thu nhập chịu thuế", "tổng thu nhập", "tnct", "thu nhập", "số tiền chi trả")):
+                        elif any(k in h for k in ("tổng tnct", "tổng số tnct", "thu nhập chịu thuế", "tổng thu nhập", "tnct", "thu nhập", "số tiền chi trả")) and not any(
+                            excl in h for excl in ("khấu trừ", "giảm trừ", "miễn thuế", "miễn giảm")
+                        ):
                             cmap.setdefault("tnct", ci)
                         elif "mst" in h or "mã số thuế" in h:
                             unassigned_mst_cols.append(ci)

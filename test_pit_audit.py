@@ -747,10 +747,11 @@ class TestPitAuditPro(unittest.TestCase):
             ws20.append(["8000000099", "Người Năm 2020", "0109999999", 50_000_000, 0])
 
             # Sheet thứ 2 mới là năm 2021, tiêu đề gộp 2 tầng + dòng đánh số cột (1)(2)...
+            # Lưu ý cột thu nhập cố tình đặt tên 'Tổng thu nhập chịu thuế TNCN' (chứa chữ 'thuế TNCN') để khóa lỗi cướp cột!
             ws21 = wb_mi.create_sheet("2021")
             ws21.append(["DANH SÁCH THU NHẬP NHIỀU NƠI - KỲ TÍNH THUẾ NĂM 2021"])
             ws21.append(["STT", "Thông tin cá nhân", "", "", "Tổ chức chi trả", "", "Thu nhập", ""])
-            ws21.append(["", "Mã số thuế người nộp thuế", "Họ và tên", "CCCD", "MST CQCT", "Tên CQCT", "Tổng TNCT", "Thuế đã khấu trừ"])
+            ws21.append(["", "Mã số thuế người nộp thuế", "Họ và tên", "CCCD", "MST CQCT", "Tên CQCT", "Tổng thu nhập chịu thuế TNCN", "Thuế TNCN đã khấu trừ"])
             ws21.append(["(1)", "(2)", "(3)", "(4)", "(5)", "(6)", "(7)", "(8)"])
             # 1. Chính công ty đang kiểm tra (phải loại trừ)
             ws21.append([1, "8000000011", "Nguyễn Văn Một", "001090000011", "0100000001", "Cty Đang Kiểm Tra", 200_000_000, 5_000_000])
