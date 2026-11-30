@@ -1005,6 +1005,182 @@ class TestPitAuditPro(unittest.TestCase):
                 self.assertEqual(st["uq_warnings_051"], 0, f"Failed year={yr}")
                 self.assertIn("Đủ ĐK UQ", str(ws1["AF4"].value))
 
+    def test_v19_2016_no_amount_multi_income_and_blank_mst_npt_disallowed(self) -> None:
+        """
+        Khóa cứng 2 quy tắc sống còn chống sai lệch số liệu khi làm việc với doanh nghiệp:
+        1. Bảng Thu nhập nhiều nơi KHÔNG có cột số tiền (VD: TNNN 2016 chỉ có STT, MST, Họ tên, CQ chi trả, Số nơi,
+           kể cả có dòng tiêu đề báo cáo 'DANH SÁCH CÁ NHÂN CÓ TỔNG THU NHẬP CHỊU THUẾ NHIỀU NƠI NĂM 2016' ở A1,
+           và nằm chung thư mục với file TNNN 2024 có số tiền):
+           -> TUYỆT ĐỐI không bịa số tiền (không nhặt nhầm cột STT/Số nơi, không rò số tiền năm 2024 sang năm 2016 kể cả khi chạy trên Excel đã xuất sẵn!),
+           -> Để trống hoàn toàn ô tiền AE (05-1) & R (05-2), ghi rõ 'Bảng TMS năm 2016 không có số tiền'.
+        2. Người phụ thuộc trên 05-3 KHÔNG CÓ MÃ SỐ THUẾ (trống / 'Chưa có' / '-', kể cả có ghi CMND bố mẹ hoặc số GKS '01'):
+           -> Không đối chiếu được đăng ký hệ thống -> BẮT BUỘC loại trừ 100% số tháng (valid_months = 0),
+           -> TUYỆT ĐỐI không kết luận 'KHỚP' hay 'Hợp lệ', không tô màu xanh và tự động loại trừ GTGC khi tính lại Số kiểm tra trên 05-1.
+        """
+        from pit_workflow import export_yearly_tncn_with_audit, reconcile_existing_tncn_excel
+        from tax_parser import parse_tax_xml
+        from tms_extra_engine import parse_multi_income_files
+
+        xml_2016 = """<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu xmlns="http://kekhaithue.gdt.gov.vn/TKhaiThue">
+  <HSoKhaiThue>
+    <TTinChung><TTinTKhaiThue>
+      <TKhaiThue><maTKhai>395</maTKhai><tenTKhai>Tờ khai QTT TNCN</tenTKhai>
+        <KyKKhaiThue><kyKKhai>2016</kyKKhai><kyKKhaiTuNgay>01/01/2016</kyKKhaiTuNgay><kyKKhaiDenNgay>31/12/2016</kyKKhaiDenNgay></KyKKhaiThue>
+        <ngayLapTKhai>2017-03-25</ngayLapTKhai><soLan>0</soLan>
+      </TKhaiThue>
+      <NNT><mst>0100000001</mst><tenNNT>CTY KIEM TRA</tenNNT></NNT>
+    </TTinTKhaiThue></TTinChung>
+    <PLuc>
+      <PLuc_05_1_BK_QTT>
+        <BCaoCTietCNhan>
+          <CTietCNhan>
+            <ct07>Nguyễn Văn A</ct07><ct08>8000000001</ct08><ct09>012345678</ct09><ct10>1</ct10>
+            <ct11>200000000</ct11><ct14>1</ct14><ct15>151200000</ct15><ct19>48800000</ct19><ct20>2440000</ct20><ct22>2440000</ct22>
+          </CTietCNhan>
+        </BCaoCTietCNhan>
+      </PLuc_05_1_BK_QTT>
+      <PLuc_05_2_BK_QTT>
+        <BCaoCTietCNhan>
+          <CTietCNhan>
+            <ct07>Trần Vãng Lai</ct07><ct08>8000000002</ct08><ct09>012345679</ct09><ct10>0</ct10>
+            <ct11>10000000</ct11><ct15>0</ct15>
+          </CTietCNhan>
+        </BCaoCTietCNhan>
+      </PLuc_05_2_BK_QTT>
+      <PLuc_05_3_BK_QTT>
+        <BCaoCTietNPT>
+          <CTietNPT>
+            <ct07>Nguyễn Văn A</ct07><ct08>8000000001</ct08><ct09>Nguyễn Bé Chưa Có MST</ct09>
+            <ct10>01/05/2012</ct10><ct11></ct11><ct13>012345678</ct13>
+            <ct14_ten>Con</ct14_ten><ct21>01/2016</ct21><ct22>12/2016</ct22>
+          </CTietNPT>
+        </BCaoCTietNPT>
+      </PLuc_05_3_BK_QTT>
+    </PLuc>
+  </HSoKhaiThue>
+</HSoThueDTu>"""
+
+        # File TMS NPT có 1 con khác của Nguyễn Văn A có ghi CMND bố 012345678 -> NPT không có MST TUYỆT ĐỐI không được khớp ké sang!
+        tms_csv = (
+            "19.11.2026 HIỂN THỊ DANH SÁCH ĐỘNG\n\nDanh sách kết quả\n"
+            "Ngày tạo,Ngày TĐ,MST NNT,Tên NNT,MST NPT,Tên NPT,Tên trạng thái NPT,Ngày sinh,CMND,Quan hệ,Tháng,Tháng,Mẫu BK/TK,Mã trạng t\n"
+            "10.01.2016,10.01.2016,8000000001,Nguyễn Văn A,8900009999,Nguyễn Bé Khác,NNT đang hoạt động,01.01.2010,012345678,Con,12016,122016,16-TH,00\n"
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            xml_p = os.path.join(tmpdir, "05qtt_2016.xml")
+            tms_p = os.path.join(tmpdir, "tms_npt.csv")
+            d_mi = os.path.join(tmpdir, "tnnn")
+            d_dir = os.path.join(tmpdir, "hkd")
+            d_inc = os.path.join(tmpdir, "npt_tn")
+            out_dir = os.path.join(tmpdir, "out")
+            for p in (d_mi, d_dir, d_inc, out_dir):
+                os.makedirs(p)
+
+            with open(xml_p, "w", encoding="utf-8") as f:
+                f.write(xml_2016)
+            with open(tms_p, "w", encoding="utf-8") as f:
+                f.write(tms_csv)
+
+            # 1. File TNNN 16.xlsx: Có tiêu đề gộp chứa chữ 'TỔNG THU NHẬP CHỊU THUẾ', cột STT & Số nơi, KHÔNG có cột tiền!
+            wb_mi16 = openpyxl.Workbook()
+            ws_mi16 = wb_mi16.active
+            ws_mi16.title = "Sheet1"
+            ws_mi16.append(["DANH SÁCH CÁ NHÂN CÓ TỔNG THU NHẬP CHỊU THUẾ NHIỀU NƠI NĂM 2016"])
+            ws_mi16.append(["STT", "MST cá nhân", "Họ và tên", "MST CQ chi trả", "Tên CQ chi trả", "Số nơi chi trả"])
+            ws_mi16.append([1, "8000000001", "Nguyễn Văn A", "0100000001", "CTY KIEM TRA", 2])
+            ws_mi16.append([2, "8000000001", "Nguyễn Văn A", "0109999999", "CTY NƠI KHÁC 2016", 2])
+            ws_mi16.append([3, "8000000002", "Trần Vãng Lai", "0108888888", "CTY NƠI KHÁC B", 2])
+            wb_mi16.save(os.path.join(d_mi, "TNNN 16.xlsx"))
+
+            # 2. Đặt chung với file TNNN 2024 CÓ số tiền 150tr của chính cá nhân đó (chống rò số tiền 2024 sang 2016!)
+            wb_mi24 = openpyxl.Workbook()
+            ws_mi24 = wb_mi24.active
+            ws_mi24.title = "2024"
+            ws_mi24.append(["MST cá nhân", "Họ và tên", "MST CQ chi trả", "Tổng Thu nhập chịu thuế", "Tổng số thuế TNCN đã khấu trừ"])
+            ws_mi24.append(["8000000001", "Nguyễn Văn A", "0109999999", 150_000_000, 0])
+            wb_mi24.save(os.path.join(d_mi, "TNNN 24.xlsx"))
+
+            # 3. File Danh bạ NPT & DS NPT có TN
+            wb_dir = openpyxl.Workbook()
+            ws_dir = wb_dir.active
+            ws_dir.append(["MST NPT", "Họ tên NPT", "Loại NNT", "Trạng thái"])
+            ws_dir.append(["8900008888", "Người Khác", "Cá nhân", "Đang hoạt động"])
+            wb_dir.save(os.path.join(d_dir, "DanhBa.xlsx"))
+
+            wb_inc = openpyxl.Workbook()
+            ws_inc = wb_inc.active
+            ws_inc.append(["MST NPT", "Họ tên NPT", "Năm", "Tổng thu nhập"])
+            ws_inc.append(["8900008888", "Người Khác", 2016, 5_000_000])
+            wb_inc.save(os.path.join(d_inc, "NPT_TN.xlsx"))
+
+            # Kiểm tra parser trên file TNNN 16.xlsx
+            recs16 = [r for r in parse_multi_income_files([d_mi]) if r.year == 2016]
+            self.assertEqual(len(recs16), 3)
+            for r16 in recs16:
+                self.assertFalse(r16.has_amount_col)
+                self.assertEqual(r16.tnct, 0.0)
+
+            # Kiểm tra luồng Xuất từ XML
+            decl = parse_tax_xml(xml_p)
+            self.assertIsNone(decl.error, f"XML parse error: {decl.error}")
+            created, stats = export_yearly_tncn_with_audit(
+                [decl],
+                out_dir,
+                tms_npt_paths=[tms_p],
+                multi_income_paths=[d_mi],
+                npt_dir_paths=[d_dir],
+                npt_income_paths=[d_inc],
+            )
+            self.assertEqual(len(created), 1)
+            out_xlsx = created[0]
+
+            # Kiểm tra stats: NPT không có MST -> matched = 0, loại trừ đủ 12 tháng (12 * 3.6tr = 43.2tr năm 2016!)
+            self.assertEqual(stats[2016]["matched"], 0)
+            self.assertEqual(stats[2016]["total_diff_months"], 12)
+            self.assertEqual(stats[2016]["total_disallowed_amount"], 43_200_000)
+
+            wb_out = openpyxl.load_workbook(out_xlsx, data_only=False)
+            ws1 = wb_out["05-1"]
+            ws2 = wb_out["05-2"]
+            ws3 = wb_out["05-3"]
+
+            # Kiểm tra 05-1 & 05-2: Ô tiền nơi khác PHẢI RỖNG ("" hoặc None), KHÔNG ĐƯỢC CÓ SỐ TIỀN BỊA HAY 0!
+            self.assertIn(ws1["AE4"].value, ("", None))
+            self.assertIn("Bảng TMS năm 2016 không có số tiền", str(ws1["AF4"].value))
+            self.assertNotIn("đ", str(ws1["AF4"].value))
+            self.assertIn(ws2["R4"].value, ("", None))
+            self.assertIn("Bảng TMS năm 2016 không có số tiền", str(ws2["S4"].value))
+
+            # Kiểm tra dòng Tổng của 05-1 ('Tổng' ở cột A dòng 5) được điền đủ công thức SUM
+            self.assertEqual(ws1["AB5"].value, "=SUM(AB4:AB4)")
+
+            # Kiểm tra 05-3: NPT không có MST -> Số tháng hợp lệ S4 = 0, không có bất kỳ chữ 'KHỚP' hay 'Hợp lệ' ở V/W/X, không tô xanh!
+            self.assertEqual(ws3["S4"].value, 0)
+            self.assertIn("NPT KHÔNG CÓ MÃ SỐ THUẾ", str(ws3["V4"].value))
+            self.assertIn("Không có MST NPT", str(ws3["W4"].value))
+            self.assertIn("Không có MST NPT", str(ws3["X4"].value))
+            self.assertNotEqual(ws3["N4"].fill.start_color.rgb[-6:], "E2EFDA")
+            self.assertNotEqual(ws3["W4"].fill.start_color.rgb[-6:], "E2EFDA")
+            self.assertNotEqual(ws3["X4"].fill.start_color.rgb[-6:], "E2EFDA")
+
+            # Kiểm tra cả luồng 'Đối chiếu trên Excel đã có' (tax_year=None) -> Phải tự nhận diện đúng năm 2016 (108tr), KHÔNG rò sang 2024!
+            st_re = reconcile_existing_tncn_excel(
+                out_xlsx,
+                tms_npt_paths=[tms_p],
+                multi_income_paths=[d_mi],
+                npt_dir_paths=[d_dir],
+                npt_income_paths=[d_inc],
+            )
+            self.assertEqual(st_re["matched"], 0)
+            self.assertEqual(st_re["total_disallowed_amount"], 43_200_000)
+            wb_re = openpyxl.load_workbook(out_xlsx, data_only=False)
+            self.assertIn(wb_re["05-1"]["AE4"].value, ("", None))
+            self.assertIn("Bảng TMS năm 2016 không có số tiền", str(wb_re["05-1"]["AF4"].value))
+            self.assertIn("108000000", str(wb_re["05-1"]["AC4"].value))
+            self.assertIn("LOẠI TRỪ GTGC NPT", str(wb_re["05-1"]["AC4"].value))
+
 
 if __name__ == "__main__":
     unittest.main()

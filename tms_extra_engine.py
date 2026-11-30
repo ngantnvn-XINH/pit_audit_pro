@@ -108,17 +108,24 @@ def _extract_year_text(text: str, allow_two_digit: bool = False) -> Optional[int
         if 2010 <= yr <= 2035:
             return yr
 
-    # 2. Hỗ trợ năm viết tắt 2 chữ số phổ biến trong tên file/sheet/thư mục (VD: 'TNNN 21', 'TNNN 22', 'Nam 21', 'QTT_23', '21')
+    # 2. Hỗ trợ năm viết tắt 2 chữ số phổ biến trong tên file/sheet/thư mục (VD: 'TNNN 21', 'TNNN 16', '16_TNNN', 'Nam 21', 'QTT_23', '21')
     if allow_two_digit:
         cleaned = _FORM_CODE_STRIP_RE.sub(" ", text.lower()).strip()
-        # Đi sau từ khóa nghiệp vụ: TNNN 21, TNNN22, Nam 21, Ky 22, QTT 21, NPT 21...
+        # Đi sau từ khóa nghiệp vụ: TNNN 21, TNNN 16, Nhieu noi 16, Nam 21, Ky 22, QTT 21, NPT 21...
         m2_kw = re.search(
-            r"(?:tnnn|qtt|nam|năm|ky|kỳ|tncn|npt|thue|thuế|tn)[\s_\-.]*(1[5-9]|2\d|3[0-5])(?:[^0-9]|$)",
+            r"(?:tnnn|nhiều\s*nơi|nhieu\s*noi|qtt|nam|năm|ky|kỳ|tncn|npt|thue|thuế|tn)[\s_\-.]*(1[5-9]|2\d|3[0-5])(?:[^0-9]|$)",
             cleaned,
         )
         if m2_kw:
             return 2000 + int(m2_kw.group(1))
-        # Hoặc đứng độc lập / cuối tên file/sheet/folder (VD: '21', '22', 'BaoCao 21', 'DS_22')
+        # Đi trước từ khóa nghiệp vụ: '16 TNNN', '16_NhieuNoi', '21_TNNN'
+        m2_pre = re.search(
+            r"^(1[5-9]|2\d|3[0-5])[\s_\-.]+(?:tnnn|nhiều|nhieu|qtt|nam|năm|tncn|npt|ds|bc)",
+            cleaned,
+        )
+        if m2_pre:
+            return 2000 + int(m2_pre.group(1))
+        # Hoặc đứng độc lập / cuối tên file/sheet/folder (VD: '16', '21', '22', 'BaoCao 21', 'DS_22')
         if not cleaned.startswith("sheet"):
             m2_end = re.search(r"(?:^|[\s_\-.])(1[5-9]|2\d|3[0-5])$", cleaned)
             if m2_end:
@@ -127,53 +134,82 @@ def _extract_year_text(text: str, allow_two_digit: bool = False) -> Optional[int
 
 
 def _extract_sheet_default_year(raw_rows: Sequence[Sequence[Any]], sheet_name: str, file_path: str, hdr_idx: int) -> Optional[int]:
-    """Ưu tiên lấy năm (cả 4 số '2021' lẫn 2 số 'TNNN 21') từ: (1) Tên sheet -> (2) Dòng tiêu đề -> (3) Tên file -> (4) Thư mục cha."""
+    """
+    Ưu tiên lấy năm chuẩn xác từ:
+    (1) Tên sheet (VD: '2016', '2021', 'TNNN 16')
+    (2) Tên file (VD: 'TNNN 16.xlsx', 'TNNN 21.xlsx', 'TNNN_2016.xls')
+    (3) Thư mục cha trực tiếp (VD: '.../2016/...', '.../Nam 16/...')
+    (4) Dòng tiêu đề PHÍA TRÊN bảng (raw_rows[:hdr_idx], chỉ bắt năm 4 chữ số 20xx để không bao giờ dính mã chỉ tiêu [20],[31] ở dòng header!).
+    """
     y_sheet = _extract_year_text(sheet_name, allow_two_digit=True)
     if y_sheet:
         return y_sheet
-    for row in raw_rows[:max(hdr_idx, 1)]:
-        line = " ".join(_clean_text(c) for c in row if c is not None)
-        if any(k in line.lower() for k in ("năm", "kỳ tính thuế", "kỳ quyết toán", "quyết toán", "tnnn")):
-            y_hdr = _extract_year_text(line, allow_two_digit=True)
-            if y_hdr:
-                return y_hdr
     stem = os.path.splitext(os.path.basename(file_path))[0]
     y_fn = _extract_year_text(stem, allow_two_digit=True)
     if y_fn:
         return y_fn
     parent_dir = os.path.basename(os.path.dirname(os.path.abspath(file_path)))
-    return _extract_year_text(parent_dir, allow_two_digit=True)
+    y_dir = _extract_year_text(parent_dir, allow_two_digit=True)
+    if y_dir:
+        return y_dir
+    for row in raw_rows[:hdr_idx]:
+        line = " ".join(_clean_text(c) for c in row if c is not None)
+        if any(k in line.lower() for k in ("năm", "kỳ tính thuế", "kỳ quyết toán", "quyết toán", "tnnn")):
+            y_hdr = _extract_year_text(line, allow_two_digit=False)
+            if y_hdr:
+                return y_hdr
+    return None
 
 
 def _combine_header_rows(raw_rows: Sequence[Sequence[Any]], hdr_idx: int) -> Tuple[List[str], int]:
     """
     Hỗ trợ tiêu đề gộp 2 tầng (rất phổ biến ở báo cáo TMS xuất Excel) và tự động bỏ qua dòng đánh số cột (1),(2)...
-    Trả về: (cells_combined_lower, data_start_idx).
+    LƯU Ý QUAN TRỌNG: Tuyệt đối KHÔNG gộp dòng Tiêu đề Báo cáo / Quốc hiệu (VD: 'DANH SÁCH CÁ NHÂN CÓ TỔNG THU NHẬP...')
+    xuống dòng tiêu đề cột bên dưới để tránh biến cột STT/Mã thành cột Tổng TNCT!
     """
     cells_r1 = [_clean_text(c).lower() for c in raw_rows[hdr_idx]]
+    non_empty_r1 = [c for c in cells_r1 if c]
     data_start = hdr_idx + 1
     cells_combined = list(cells_r1)
 
-    if hdr_idx + 1 < len(raw_rows):
+    _banner_phrases = (
+        "danh sách", "báo cáo", "biểu tổng hợp", "cộng hòa xã hội", "độc lập - tự do",
+        "tổng cục thuế", "cục thuế", "chi cục thuế", "hiển thị danh sách", "kỳ tính thuế",
+    )
+    is_banner_r1 = (
+        len(non_empty_r1) < 3
+        or any(len(c) > 55 for c in non_empty_r1)
+        or any(bp in c for c in non_empty_r1 for bp in _banner_phrases)
+    )
+
+    if not is_banner_r1 and hdr_idx + 1 < len(raw_rows):
         sub_cells = [_clean_text(c).lower() for c in raw_rows[hdr_idx + 1]]
         sub_hits = sum(
             1 for sc in sub_cells
             if sc in ("mst", "mã số thuế", "họ tên", "họ và tên", "cmnd", "cccd", "tnct", "tên", "mã", "số tiền", "thuế")
             or any(k in sc for k in ("mst", "mã số thuế", "họ tên", "cccd", "cmnd", "thu nhập", "khấu trừ", "định danh", "bảng kê"))
         )
-        # Không nhầm dòng dữ liệu thật (chứa MST 10 chữ số) thành dòng tiêu đề con
         has_mst_digits = any(re.fullmatch(r"\d{9,13}", sc.replace("-", "")) for sc in sub_cells if sc)
         if sub_hits >= 2 and not has_mst_digits:
             data_start = hdr_idx + 2
             max_len = max(len(cells_r1), len(sub_cells))
             last_parent = ""
             cells_combined = []
+            _standalone_sub = (
+                "stt", "số tt", "mst", "mã số thuế", "họ và tên", "họ tên", "tên cá nhân",
+                "tên nnt", "cqt", "năm", "kỳ", "nguồn dữ liệu", "số cccd", "cmnd", "cccd", "ghi chú",
+            )
             for ci in range(max_len):
                 p_txt = cells_r1[ci] if ci < len(cells_r1) else ""
                 s_txt = sub_cells[ci] if ci < len(sub_cells) else ""
                 if p_txt:
                     last_parent = p_txt
-                elif s_txt and last_parent:
+                elif (
+                    s_txt
+                    and last_parent
+                    and len(last_parent) <= 40
+                    and not any(s_txt == st or s_txt.startswith(st + " ") for st in _standalone_sub)
+                ):
                     p_txt = last_parent
                 cells_combined.append(f"{p_txt} {s_txt}".strip())
 
@@ -242,6 +278,7 @@ class MultiIncomeRecord:
     tnct: float
     thue_kt: float
     source_file: str
+    has_amount_col: bool = True
 
 
 def _infer_bk_from_text(txt: str) -> str:
@@ -282,7 +319,12 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                 has_inc = any(
                     k in c
                     for c in cells_combined
-                    for k in ("thu nhập", "tnct", "chi trả", "tổ chức", "khấu trừ", "bảng kê", "05-1", "05-2", "cqct", "tcct", "đvct")
+                    for k in (
+                        "thu nhập", "tnct", "chi trả", "tổ chức", "khấu trừ", "bảng kê",
+                        "05-1", "05-2", "cqct", "tcct", "đvct", "đơn vị", "cơ quan",
+                        "họ và tên", "họ tên", "tên cá nhân", "tên nnt", "tên người nộp thuế",
+                        "số nơi", "nhiều nơi", "cqt", "quyết toán",
+                    )
                 )
                 if has_mst and has_inc:
                     hdr_idx = idx
@@ -291,33 +333,37 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                     thue_kt_cols: List[Tuple[int, int]] = []  # (score, col_idx)
                     best_tnct_score = -1
                     for ci, h in enumerate(cells_combined):
-                        # 1. Cột Tổng Thu nhập chịu thuế (ưu tiên điểm cao nhất, CẤM nhầm với CQT/tên/MST/mã/loại/ngày/tổ chức trả thu nhập)
+                        # 1. Cột Tổng Thu nhập chịu thuế (ưu tiên điểm cao nhất, CẤM tuyệt đối nhầm với STT/số nơi/năm/CQT/tên/MST/mã/loại/ngày/tổ chức)
                         _tnct_forbidden = (
                             "khấu trừ", "giảm trừ", "miễn thuế", "miễn giảm", "tính thuế",
                             "mst", "mã số thuế", "tổ chức", "cá nhân", "đơn vị", "cơ quan", "cqt",
-                            "trả thu nhập", "chi trả", "loại", "mã ", "tên", "ngày", "số nơi", "số lượng", "nguồn",
-                            "điều chuyển", "hiệp định", "hợp đồng dầu", "trong kỳ",
+                            "trả thu nhập", "chi trả", "loại", "mã ", "tên", "ngày",
+                            "số nơi", "số lượng", "số lần", "số nguồn", "số đơn vị", "số tổ chức", "số cơ quan", "số tờ khai",
+                            "nhiều nơi", "danh sách", "nguồn", "điều chuyển", "hiệp định", "hợp đồng dầu", "trong kỳ",
+                            "stt", "thứ tự", "năm", "kỳ", "tháng", "phòng", "cán bộ", "trạng thái", "điện thoại", "địa chỉ", "cccd", "cmnd",
                         )
-                        if not any(f in h for f in _tnct_forbidden):
+                        if len(h) <= 65 and not h.startswith("mã") and not any(f in h for f in _tnct_forbidden):
                             tnct_sc = -1
                             if any(k in h for k in ("tổng thu nhập chịu thuế", "tổng tnct", "tổng số tnct")):
                                 tnct_sc = 100
                             elif "thu nhập chịu thuế" in h:
                                 tnct_sc = 80
-                            elif any(k in h for k in ("tổng thu nhập", "tnct")):
+                            elif h in ("tổng thu nhập", "tnct", "số tiền thu nhập"):
                                 tnct_sc = 50
                             if tnct_sc > best_tnct_score:
                                 best_tnct_score = tnct_sc
                                 cmap["tnct"] = ci
 
                         # 2. Cột Tổng số thuế TNCN đã khấu trừ (hỗ trợ cả mẫu TMS 43 cột có 2 cột trùng tên ở col 23 & col 31)
-                        if "thu nhập" not in h and "tnct" not in h and "điều chuyển" not in h:
+                        if len(h) <= 65 and not any(
+                            x in h for x in ("thu nhập", "tnct", "điều chuyển", "stt", "thứ tự", "năm", "ngày", "cqt", "mst", "tên")
+                        ):
                             kt_sc = -1
                             if any(k in h for k in ("tổng số thuế tncn đã khấu trừ", "tổng thuế tncn đã khấu trừ", "tổng số thuế đã khấu trừ", "tổng thuế đã khấu trừ")):
                                 kt_sc = 100
                             elif any(k in h for k in ("số thuế tncn đã khấu trừ", "thuế tncn đã khấu trừ", "số thuế đã khấu trừ", "thuế đã khấu trừ")):
                                 kt_sc = 80
-                            elif any(k in h for k in ("số thuế khấu trừ", "thuế khấu trừ", "đã khấu trừ", "số thuế kt")):
+                            elif any(k in h for k in ("số thuế khấu trừ", "thuế khấu trừ", "số thuế kt")):
                                 kt_sc = 50
                             if kt_sc > 0:
                                 thue_kt_cols.append((kt_sc, ci))
@@ -358,7 +404,7 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                             cmap.setdefault("ho_ten", ci)
                         elif any(k in h for k in ("nguồn dữ liệu", "bảng kê", "mẫu bk", "loại bk", "mẫu tk", "loại thu nhập", "biểu thuế", "phụ lục", "loại tờ khai")):
                             cmap.setdefault("loai_bk", ci)
-                        elif any(k in h for k in ("năm", "kỳ tính thuế", "kỳ quyết toán", "kỳ kk", "kỳ kê khai")):
+                        elif h in ("năm", "năm tính thuế", "năm quyết toán", "kỳ tính thuế", "kỳ quyết toán", "kỳ kk", "kỳ kê khai"):
                             cmap.setdefault("nam", ci)
                         elif not _is_meta_col and ("mst" in h or "mã số thuế" in h) and ci != cmap.get("mst_tcct"):
                             unassigned_mst_cols.append(ci)
@@ -383,9 +429,27 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
             if sheet_default_bk not in ("05-1", "05-2"):
                 sheet_default_bk = ""
 
+            has_tnct_col = "tnct" in cmap
+
             def _g(row: Sequence[Any], k: str) -> Any:
                 ci = cmap.get(k)
                 return row[ci] if (ci is not None and ci < len(row)) else None
+
+            def _cell_has_number(val: Any) -> bool:
+                if val is None or isinstance(val, bool):
+                    return False
+                if isinstance(val, (int, float)):
+                    return True
+                s_v = _clean_text(val)
+                return bool(s_v and any(ch.isdigit() for ch in s_v))
+
+            # Kiểm tra thực tế cột tiền của sheet: nếu không có cột TNCT hoặc toàn bộ ô cột TNCT đều để trống -> đánh dấu bảng KHÔNG có số tiền!
+            sheet_has_any_tnct_num = False
+            if has_tnct_col:
+                for r_chk in raw_rows[data_start_idx:]:
+                    if _cell_has_number(_g(r_chk, "tnct")):
+                        sheet_has_any_tnct_num = True
+                        break
 
             for row in raw_rows[data_start_idx:]:
                 mst_nnt = clean_mst(_g(row, "mst_nnt"))
@@ -401,8 +465,10 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                     # Tờ khai 02/QTT-TNCN là cá nhân tự quyết toán tổng hợp, không phải tổ chức chi trả thu nhập mới
                     continue
                 row_yr = _extract_year_text(_clean_text(_g(row, "nam"))) or sheet_default_year
-                thue_kt_val = _to_float(_g(row, "thue_kt"))
-                if thue_kt_val == 0.0 and "thue_kt_alt" in cmap:
+                raw_tnct_cell = _g(row, "tnct") if sheet_has_any_tnct_num else None
+                row_has_amt = bool(sheet_has_any_tnct_num and _cell_has_number(raw_tnct_cell))
+                thue_kt_val = _to_float(_g(row, "thue_kt")) if row_has_amt and "thue_kt" in cmap else 0.0
+                if thue_kt_val == 0.0 and row_has_amt and "thue_kt_alt" in cmap:
                     thue_kt_val = _to_float(_g(row, "thue_kt_alt"))
                 records.append(
                     MultiIncomeRecord(
@@ -413,9 +479,10 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                         ten_tcct=_clean_text(_g(row, "ten_tcct")),
                         loai_bk=loai_bk,
                         year=row_yr,
-                        tnct=_to_float(_g(row, "tnct")),
+                        tnct=_to_float(raw_tnct_cell) if row_has_amt else 0.0,
                         thue_kt=thue_kt_val,
                         source_file=f"{os.path.basename(fp)}[{sname}]",
+                        has_amount_col=row_has_amt,
                     )
                 )
     return records
@@ -589,13 +656,16 @@ def check_npt_hkd_in_period(
     """
     m_npt = clean_mst(mst_npt)
     g_npt = _clean_id(so_gt)
+    has_valid_doc = bool(g_npt and len(re.sub(r"\W", "", g_npt)) >= 8)
+    if not m_npt and not has_valid_doc:
+        return False, "Không có MST NPT (không đối chiếu được)"
     d_start = ym_idx(decl_from) if decl_from else None
     d_end = ym_idx(decl_to) if decl_to else None
 
     for rec in dir_records:
         if not rec.is_hkd:
             continue
-        if not ((m_npt and rec.mst == m_npt) or (g_npt and rec.cccd == g_npt)):
+        if not ((m_npt and rec.mst == m_npt) or (has_valid_doc and rec.cccd == g_npt)):
             continue
         # Kiểm tra giao thoa thời gian hoạt động HKD với khoảng giảm trừ
         hkd_s = ym_idx((rec.ngay_bd.year, rec.ngay_bd.month)) if rec.ngay_bd else None
@@ -612,6 +682,8 @@ def check_npt_hkd_in_period(
         if overlaps:
             st_info = rec.trang_thai or "Đang hoạt động"
             return True, f"KHÔNG HỢP LỆ: NPT LÀ HỘ KINH DOANH ({st_info})"
+    if not m_npt:
+        return False, "Không có MST NPT (không đối chiếu được)"
     return False, "Hợp lệ"
 
 
@@ -714,6 +786,9 @@ def check_npt_income_threshold(
     """
     m_npt = clean_mst(mst_npt)
     g_npt = _clean_id(so_gt)
+    has_valid_doc = bool(g_npt and len(re.sub(r"\W", "", g_npt)) >= 8)
+    if not m_npt and not has_valid_doc:
+        return False, 0.0, "Không có MST NPT (không đối chiếu được)"
     yr = tax_year or 2024
     annual_limit = 36_000_000.0 if yr >= 2026 else 12_000_000.0
 
@@ -726,11 +801,13 @@ def check_npt_income_threshold(
                     continue
             elif rec.year is not None and rec.year != tax_year:
                 continue
-        if _ids_equal(m_npt, rec.mst_npt) or _ids_equal(g_npt, rec.cccd):
+        if (m_npt and _ids_equal(m_npt, rec.mst_npt)) or (has_valid_doc and _ids_equal(g_npt, rec.cccd)):
             total_inc += rec.tong_tn
 
-    if total_inc <= 0:
-        return False, 0.0, "Không phát sinh TN"
     if total_inc > annual_limit:
         return True, total_inc, f"KHÔNG ĐỦ ĐK GIẢM TRỪ: NPT CÓ TN {total_inc:,.0f} đ (> {annual_limit:,.0f} đ/năm)"
+    if not m_npt:
+        return False, total_inc, "Không có MST NPT (không đối chiếu được)"
+    if total_inc <= 0:
+        return False, 0.0, "Không phát sinh TN"
     return False, total_inc, f"Có TN {total_inc:,.0f} đ (≤ ngưỡng {annual_limit:,.0f} đ/năm)"

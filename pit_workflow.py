@@ -110,6 +110,42 @@ def _write_tms_sheet(wb: openpyxl.Workbook, tms_rows: List[TmsNptRow]) -> None:
     ws.freeze_panes = "A2"
 
 
+def _is_total_row_label(a_txt: str, b_txt: str = "") -> bool:
+    au = (a_txt or "").strip().upper()
+    bu = (b_txt or "").strip().upper()
+    return (
+        au in ("TỔNG", "TONG")
+        or au.startswith("TỔNG ")
+        or "TỔNG CỘNG" in au
+        or bu in ("TỔNG", "TONG")
+        or "TỔNG CỘNG" in bu
+    )
+
+
+def _extract_year_from_wb(wb: openpyxl.Workbook, excel_path: str = "") -> Optional[int]:
+    """Tự động nhận diện năm tính thuế của workbook QTT_TNCN_YYYY.xlsx (tránh gán nhầm năm 2024 cho hồ sơ 2016..2023)."""
+    if "TK" in wb.sheetnames:
+        ws_tk = wb["TK"]
+        for c_idx in range(1, min(ws_tk.max_column, 10) + 1):
+            v = _clean_text(ws_tk.cell(1, c_idx).value)
+            if v.isdigit() and 2007 <= int(v) <= 2035:
+                return int(v)
+            m = re.search(r"\b(20[0-3]\d)\b", v)
+            if m:
+                return int(m.group(1))
+    if excel_path:
+        m_fn = re.search(r"(?:^|[^0-9])(20[0-3]\d)(?:[^0-9]|$)", os.path.basename(excel_path))
+        if m_fn:
+            return int(m_fn.group(1))
+    if "05-3" in wb.sheetnames:
+        ws3 = wb["05-3"]
+        for r in range(4, min(ws3.max_row, 30) + 1):
+            ym = parse_ym(_clean_text(ws3.cell(r, 10).value)) or parse_ym(_clean_text(ws3.cell(r, 11).value))
+            if ym and 2007 <= ym[0] <= 2035:
+                return ym[0]
+    return None
+
+
 def reconcile_053_inplace(
     wb: openpyxl.Workbook,
     tms_rows: List[TmsNptRow],
@@ -126,19 +162,38 @@ def reconcile_053_inplace(
         _write_tms_sheet(wb, tms_rows)
     ws_053 = wb["05-3"]
 
+    # Tra cứu tên -> MST NNT duy nhất trên 05-1 (để bù trường hợp 05-3 bỏ trống MST NNT của người lao động)
+    unique_emp_mst_by_name: Dict[str, str] = {}
+    ambiguous_names: set[str] = set()
+    if "05-1" in wb.sheetnames:
+        ws1 = wb["05-1"]
+        for r1 in range(4, ws1.max_row + 1):
+            n1 = _clean_text(ws1.cell(r1, 2).value).lower()
+            m1 = clean_mst(ws1.cell(r1, 3).value)
+            if not n1 or not m1:
+                continue
+            if n1 in unique_emp_mst_by_name and unique_emp_mst_by_name[n1] != m1:
+                ambiguous_names.add(n1)
+            else:
+                unique_emp_mst_by_name[n1] = m1
+        for an in ambiguous_names:
+            unique_emp_mst_by_name.pop(an, None)
+
     # Đọc toàn bộ dòng dữ liệu từ sheet '05-3' (giữ đúng số dòng gốc)
     row_indices: List[int] = []
     parsed_053: List[Row053] = []
-    detected_year = tax_year
+    detected_year = tax_year or _extract_year_from_wb(wb)
 
     for r in range(4, ws_053.max_row + 1):
         ten_nnt = _clean_text(ws_053.cell(r, 2).value)
         raw_mst_nnt = ws_053.cell(r, 3).value
         mst_nnt = clean_mst(raw_mst_nnt)
+        if not mst_nnt and ten_nnt and ten_nnt.lower() in unique_emp_mst_by_name:
+            mst_nnt = unique_emp_mst_by_name[ten_nnt.lower()]
         ten_npt = _clean_text(ws_053.cell(r, 4).value)
-        if not mst_nnt and not ten_npt:
+        if _is_total_row_label(_clean_text(ws_053.cell(r, 1).value), ten_nnt):
             continue
-        if "TỔNG CỘNG" in (str(ws_053.cell(r, 1).value or "") + " " + ten_nnt).upper():
+        if not mst_nnt and not ten_npt:
             continue
         raw_mst_npt = ws_053.cell(r, 6).value
         mst_npt = clean_mst(raw_mst_npt)
@@ -267,11 +322,18 @@ def reconcile_053_inplace(
             issue_items.append((r_idx, res))
         total_diff_months += res.disallowed_months
 
+        has_mst_npt = bool(res.src.mst_npt)
         for cc in range(12, 23):
             cell = ws_053.cell(r_idx, cc)
             cell.font = f_bold if cc in (15, 22) else f_reg
             cell.border = b_thin
-            if cc == 14:
+            if not has_mst_npt:
+                # NPT không có MST -> tuyệt đối không tô xanh 'Hợp lệ' gây hiểu nhầm đã đối chiếu được!
+                if cc in (18, 19, 20, 21, 22):
+                    cell.fill = fill_err
+                elif cc in (14, 15):
+                    cell.fill = fill_err if (cc == 15 and res.is_dup) else fill_warn
+            elif cc == 14:
                 cell.fill = fill_ok if res.is_age_ok else fill_warn
             elif cc == 15:
                 cell.fill = fill_err if res.is_dup else fill_ok
@@ -575,12 +637,18 @@ def add_quick_test_formulas_051_052(
       * Cột O [KT3]: Số kiểm tra (Thuế phải khấu trừ 10% / 20%).
       * Cột P [KT4]: Số thuế tính thiếu (=MAX(0, Số kiểm tra - Số kê khai)).
     """
-    yr = tax_year or 2024
+    yr = tax_year or _extract_year_from_wb(wb) or 2024
     policy = get_policy_for_year(yr)
     self_yr = policy.self_deduction_annual
     dep_mo = policy.dependent_deduction_monthly
     bracket_lbl = "5 bậc" if yr >= 2026 else "7 bậc"
     last_053 = _find_053_reconciled_last_row(wb)
+    has_full_053_reconcile = (
+        "05-3" in wb.sheetnames
+        and _clean_text(wb["05-3"].cell(3, 19).value) == "[DC8]"
+        and _clean_text(wb["05-3"].cell(3, 21).value) == "[DC10]"
+    )
+    has_tms_sheet = SHEET_NPT_SYSTEM in wb.sheetnames
 
     f_hdr = Font(name="Calibri", size=9, bold=True, color="FFFFFF")
     f_code = Font(name="Calibri", size=9, italic=True, color="1F4E78")
@@ -637,23 +705,47 @@ def add_quick_test_formulas_051_052(
         data_rows_1: List[int] = []
         tot_row_1: Optional[int] = None
         for r in range(4, ws1.max_row + 1):
-            a_txt = _clean_text(ws1.cell(r, 1).value).upper()
+            a_txt = _clean_text(ws1.cell(r, 1).value)
             b_txt = _clean_text(ws1.cell(r, 2).value)
-            if "TỔNG CỘNG" in a_txt or "TỔNG CỘNG" in b_txt.upper():
+            if _is_total_row_label(a_txt, b_txt):
                 tot_row_1 = r
                 continue
+            raw_c_mst = ws1.cell(r, 3).value
+            norm_c_mst = clean_mst(raw_c_mst)
+            if norm_c_mst and str(raw_c_mst or "").strip() != norm_c_mst:
+                c_mst_cell = ws1.cell(r, 3, norm_c_mst)
+                c_mst_cell.number_format = "@"
             if not b_txt and not _clean_text(ws1.cell(r, 3).value):
                 continue
             data_rows_1.append(r)
             uq_expr = f'OR(UPPER(TRIM(F{r}))="[X]",UPPER(TRIM(F{r}))="X",UPPER(TRIM(F{r}))="TRUE",F{r}=1)'
 
-            # X: Giảm trừ NPT loại trừ từ sheet '05-3' (cột U = [DC10])
+            # X: Giảm trừ NPT loại trừ từ sheet '05-3' (cột U = [DC10], tự động bắt cả trường hợp 05-3 trống MST NNT hoặc khai NPT trên 05-1 mà không kê trên 05-3)
             if last_053 >= 4:
-                npt_excl_formula: Any = (
-                    f'=IF(TRIM(C{r})<>"",'
-                    f"SUMIF('05-3'!$C$4:$C${last_053},C{r},'05-3'!$U$4:$U${last_053}),"
+                sum_u_expr = (
+                    f'IF(TRIM(C{r})<>"",'
+                    f"SUMIF('05-3'!$C$4:$C${last_053},C{r},'05-3'!$U$4:$U${last_053})"
+                    f"+SUMIFS('05-3'!$U$4:$U${last_053},'05-3'!$C$4:$C${last_053},\"\",'05-3'!$B$4:$B${last_053},B{r}),"
                     f"SUMIF('05-3'!$B$4:$B${last_053},B{r},'05-3'!$U$4:$U${last_053}))"
                 )
+                if has_full_053_reconcile:
+                    sum_s_expr = (
+                        f'IF(TRIM(C{r})<>"",'
+                        f"SUMIF('05-3'!$C$4:$C${last_053},C{r},'05-3'!$S$4:$S${last_053})"
+                        f"+SUMIFS('05-3'!$S$4:$S${last_053},'05-3'!$C$4:$C${last_053},\"\",'05-3'!$B$4:$B${last_053},B{r}),"
+                        f"SUMIF('05-3'!$B$4:$B${last_053},B{r},'05-3'!$S$4:$S${last_053}))"
+                    )
+                    claimed_npt_expr = f"IF(M{r}>0,MAX(0,M{r}-{self_yr}),L{r}*12*{dep_mo})"
+                    npt_excl_formula: Any = f"=MAX({sum_u_expr},MAX(0,{claimed_npt_expr}-({sum_s_expr})*{dep_mo}))"
+                else:
+                    npt_excl_formula = (
+                        f'=IF(TRIM(C{r})<>"",'
+                        f"SUMIF('05-3'!$C$4:$C${last_053},C{r},'05-3'!$U$4:$U${last_053}),"
+                        f"SUMIF('05-3'!$B$4:$B${last_053},B{r},'05-3'!$U$4:$U${last_053}))"
+                    )
+            elif has_full_053_reconcile and has_tms_sheet:
+                # Bảng kê 05-3 trống hoàn toàn (0 dòng) nhưng đã nạp TMS đối chiếu -> mọi khoản giảm trừ NPT kê trên 05-1 đều không có MST NPT để đối chiếu -> loại trừ!
+                npt_excl_formula = f"=IF(M{r}>0,MAX(0,M{r}-{self_yr}),L{r}*12*{dep_mo})"
             else:
                 npt_excl_formula = 0
             ws1.cell(r, 24, npt_excl_formula).number_format = NUM
@@ -671,23 +763,24 @@ def add_quick_test_formulas_051_052(
             # AB: Số thuế tính thiếu (=MAX(0, Số kiểm tra - Số kê khai))
             ws1.cell(r, 28, f"=MAX(0,AA{r}-Z{r})").number_format = NUM
 
-            # AC: Kiểm tra GTGC kê khai
+            # AC: Kiểm tra GTGC kê khai (Tuyệt đối KHÔNG ghi 'Hợp lệ' nếu có NPT bị loại trừ X > 0!)
             ws1.cell(
                 r,
                 29,
-                f'=IF(M{r}>({self_yr}+L{r}*12*{dep_mo})+1000,"VƯỢT MỨC GTGC",'
-                f'IF(AND({uq_expr},M{r}<{self_yr}),"THIẾU GT BẢN THÂN","Hợp lệ"))',
+                f'=IF(X{r}>0,"LOẠI TRỪ GTGC NPT",'
+                f'IF(M{r}>({self_yr}+L{r}*12*{dep_mo})+1000,"VƯỢT MỨC GTGC",'
+                f'IF(AND({uq_expr},M{r}<{self_yr}),"THIẾU GT BẢN THÂN","Hợp lệ")))',
             )
             # AD: Cảnh báo rủi ro tổng hợp
             ws1.cell(
                 r,
                 30,
                 f'=IF(AND(X{r}>0,AB{r}>1000),"TRUY THU DO LOẠI TRỪ NPT",'
+                f'IF(X{r}>0,"LOẠI TRỪ NPT (Chưa đến ngưỡng nộp thuế)",'
                 f'IF(AND({uq_expr},ABS(AA{r}-Z{r})>1000),"TÍNH SAI THUẾ (ỦY QUYỀN QT)",'
                 f'IF(AC{r}<>"Hợp lệ",AC{r},'
                 f'IF(AND(H{r}>{self_yr},R{r}=0,AA{r}>0),"RỦI RO: TN CAO CHƯA KHẤU TRỪ",'
-                f'IF(AB{r}>1000,"KHẤU TRỪ / TÍNH THIẾU THUẾ",'
-                f'IF(X{r}>0,"Có loại trừ NPT (chưa phát sinh thuế thiếu)","Hợp lệ"))))))',
+                f'IF(AB{r}>1000,"KHẤU TRỪ / TÍNH THIẾU THUẾ","Hợp lệ"))))))',
             )
             for cc in range(24, 31):
                 c = ws1.cell(r, cc)
@@ -752,12 +845,18 @@ def add_quick_test_formulas_051_052(
         data_rows_2: List[int] = []
         tot_row_2: Optional[int] = None
         for r in range(4, ws2.max_row + 1):
-            a_txt = _clean_text(ws2.cell(r, 1).value).upper()
+            a_txt_raw = _clean_text(ws2.cell(r, 1).value)
+            a_txt = a_txt_raw.upper()
             b_txt = _clean_text(ws2.cell(r, 2).value)
-            if "TỔNG CỘNG" in a_txt or "TỔNG CỘNG" in b_txt.upper() or "CÁ NHÂN CƯ TRÚ" in a_txt or "CÁ NHÂN KHÔNG CƯ TRÚ" in a_txt:
-                if "TỔNG CỘNG" in a_txt or "TỔNG CỘNG" in b_txt.upper():
+            if _is_total_row_label(a_txt_raw, b_txt) or "CÁ NHÂN CƯ TRÚ" in a_txt or "CÁ NHÂN KHÔNG CƯ TRÚ" in a_txt:
+                if _is_total_row_label(a_txt_raw, b_txt):
                     tot_row_2 = r
                 continue
+            raw_c2_mst = ws2.cell(r, 3).value
+            norm_c2_mst = clean_mst(raw_c2_mst)
+            if norm_c2_mst and str(raw_c2_mst or "").strip() != norm_c2_mst:
+                c2_mst_cell = ws2.cell(r, 3, norm_c2_mst)
+                c2_mst_cell.number_format = "@"
             if not b_txt and not _clean_text(ws2.cell(r, 3).value):
                 continue
             data_rows_2.append(r)
@@ -833,10 +932,12 @@ def _extract_company_mst_from_wb(
     if multi_income_records and "05-1" in wb.sheetnames:
         ws1 = wb["05-1"]
         emp_tn_by_mst: Dict[str, float] = {}
+        emp_msts: set[str] = set()
         for r in range(4, ws1.max_row + 1):
             m_emp = clean_mst(ws1.cell(r, 3).value)
             if not m_emp:
                 continue
+            emp_msts.add(m_emp)
             try:
                 h_val = float(str(ws1.cell(r, 8).value or "0").replace(",", ""))
             except ValueError:
@@ -847,7 +948,7 @@ def _extract_company_mst_from_wb(
         if emp_tn_by_mst:
             tcct_exact_hits: Dict[str, int] = {}
             for rec in multi_income_records:
-                if not rec.mst_tcct:
+                if not rec.mst_tcct or not rec.has_amount_col:
                     continue
                 if tax_year and rec.year and rec.year != tax_year:
                     continue
@@ -856,6 +957,21 @@ def _extract_company_mst_from_wb(
             if tcct_exact_hits:
                 best_tcct = max(tcct_exact_hits.items(), key=lambda kv: kv[1])[0]
                 return best_tcct
+
+        # Fallback khi bảng TNNN (VD năm 2016) có cột MST CQ chi trả nhưng KHÔNG có cột tiền:
+        # MST tổ chức nào bao phủ nhiều nhân viên của bảng 05-1 nhất (>= 2 nhân viên) là công ty đang kiểm tra
+        if len(emp_msts) >= 2:
+            tcct_emp_sets: Dict[str, set[str]] = {}
+            for rec in multi_income_records:
+                if not rec.mst_tcct:
+                    continue
+                if tax_year and rec.year and rec.year != tax_year:
+                    continue
+                if rec.mst_nnt in emp_msts:
+                    tcct_emp_sets.setdefault(rec.mst_tcct, set()).add(rec.mst_nnt)
+            ranked = sorted(tcct_emp_sets.items(), key=lambda kv: len(kv[1]), reverse=True)
+            if ranked and len(ranked[0][1]) >= 2 and (len(ranked) == 1 or len(ranked[0][1]) > len(ranked[1][1])):
+                return ranked[0][0]
     return ""
 
 
@@ -874,7 +990,7 @@ def apply_extra_tms_checks(
     - 05-2 (cột R..S): Cảnh báo cá nhân thuộc diện PHẢI khấu trừ 10% (không đủ ĐK Cam kết 08).
     - 05-3 (cột W..X): Cảnh báo NPT là Hộ kinh doanh đang hoạt động & NPT có thu nhập vượt ngưỡng.
     """
-    yr = tax_year or 2024
+    yr = tax_year or _extract_year_from_wb(wb) or 2024
     policy = get_policy_for_year(yr)
     self_yr = policy.self_deduction_annual
     comp_mst = clean_mst(company_mst) or _extract_company_mst_from_wb(wb, multi_income_records, yr)
@@ -897,9 +1013,12 @@ def apply_extra_tms_checks(
 
     summary = {"uq_warnings_051": 0, "kt10_warnings_052": 0, "hkd_warnings_053": 0, "npt_inc_warnings_053": 0}
     has_dated_mi = bool(multi_income_records) and any(r.year is not None for r in multi_income_records)
-    has_mi_for_year = bool(multi_income_records) and (
-        any(r.year == yr for r in multi_income_records) if has_dated_mi else True
-    )
+    year_mi_recs = [
+        r for r in (multi_income_records or ())
+        if (r.year == yr if has_dated_mi else (r.year is None or r.year == yr))
+    ]
+    has_mi_for_year = len(year_mi_recs) > 0
+    year_has_amt_col = any(r.has_amount_col for r in year_mi_recs)
 
     # 1. ĐỐI CHIẾU THU NHẬP NHIỀU NƠI LÊN 05-1 (AE..AF) & 05-2 (R..S)
     if multi_income_records or multi_income_requested:
@@ -931,9 +1050,9 @@ def apply_extra_tms_checks(
                 ws1.column_dimensions[get_column_letter(cc)].width = w
 
             for r in range(4, ws1.max_row + 1):
-                a_txt = _clean_text(ws1.cell(r, 1).value).upper()
+                a_txt_raw = _clean_text(ws1.cell(r, 1).value)
                 b_txt = _clean_text(ws1.cell(r, 2).value)
-                if "TỔNG CỘNG" in a_txt or "TỔNG CỘNG" in b_txt.upper() or (not b_txt and not _clean_text(ws1.cell(r, 3).value)):
+                if _is_total_row_label(a_txt_raw, b_txt) or (not b_txt and not _clean_text(ws1.cell(r, 3).value)):
                     continue
                 mst = clean_mst(ws1.cell(r, 3).value)
                 cccd = _clean_id(ws1.cell(r, 5).value)
@@ -941,12 +1060,12 @@ def apply_extra_tms_checks(
                 is_uq = f_val in ("[X]", "X", "TRUE", "1")
 
                 if not has_mi_for_year:
-                    c_tn = ws1.cell(r, 31, 0)
-                    c_tn.number_format = NUM
-                    c_tn.alignment = al_r
+                    # Tuyệt đối KHÔNG điền số tiền 0 khi không có bảng TMS của năm yr!
+                    c_tn = ws1.cell(r, 31, "")
+                    c_tn.alignment = al_c
                     c_tn.font = f_reg
                     c_tn.border = b_thin
-                    c_msg = ws1.cell(r, 32, f"CẢNH BÁO: KHÔNG ĐỌC ĐƯỢC DỮ LIỆU TMS NĂM {yr} (KT ĐỊNH DẠNG/CỘT NĂM)")
+                    c_msg = ws1.cell(r, 32, f"CHƯA CÓ / KHÔNG ĐỌC ĐƯỢC BẢNG TNNN TMS NĂM {yr}")
                     c_msg.alignment = al_l
                     c_msg.font = f_bold
                     c_msg.border = b_thin
@@ -959,10 +1078,49 @@ def apply_extra_tms_checks(
                     here_tn = float(raw_h) if isinstance(raw_h, (int, float)) else float(str(raw_h or "0").replace(",", "").strip() or 0)
                 except (ValueError, TypeError):
                     here_tn = 0.0
+                other_cnt = len(others)
+                others_have_amt = any(x.has_amount_col for x in others)
+                has_payer_detail = any(bool(x.mst_tcct or x.ten_tcct) for x in others)
+
+                # TRƯỜNG HỢP BẢNG TMS KHÔNG CÓ CỘT SỐ TIỀN (VD: năm 2016) -> TUYỆT ĐỐI KHÔNG BỊA SỐ HAY GHI 0 ĐỒNG!
+                if not year_has_amt_col or (other_cnt > 0 and not others_have_amt):
+                    c_tn = ws1.cell(r, 31, "")
+                    c_tn.alignment = al_c
+                    c_tn.font = f_reg
+                    c_tn.border = b_thin
+
+                    is_err = False
+                    if other_cnt > 0:
+                        place_desc = (
+                            f"Có thu nhập tại {other_cnt} nơi khác trên TMS"
+                            if has_payer_detail
+                            else "Có tên trong DS thu nhập nhiều nơi TMS"
+                        )
+                        if is_uq:
+                            msg = f"KHÔNG ĐỦ ĐK UQ / CẦN KT: {place_desc} (Bảng TMS năm {yr} không có số tiền)"
+                            is_err = True
+                        else:
+                            msg = f"{place_desc} (Bảng TMS năm {yr} không có số tiền - Không UQ)"
+                    else:
+                        msg = "1 nguồn thu nhập"
+
+                    c_msg = ws1.cell(r, 32, msg)
+                    c_msg.alignment = al_l
+                    c_msg.font = f_bold if is_err else f_reg
+                    c_msg.border = b_thin
+                    if is_err:
+                        summary["uq_warnings_051"] += 1
+                        c_tn.fill = fill_err
+                        c_msg.fill = fill_err
+                    elif other_cnt > 0:
+                        c_msg.fill = fill_warn
+                    else:
+                        c_msg.fill = fill_ok
+                    continue
+
                 other_tn = sum(x.tnct for x in others)
                 other_kt = sum(x.thue_kt for x in others)
                 tot_all_tn = here_tn + other_tn
-                other_cnt = len(others)
                 has_other_051 = any(x.loai_bk == "05-1" for x in others)
                 has_unwithheld_052 = any(
                     x.loai_bk != "05-1" and x.tnct > 0 and x.thue_kt + 1000 < round(x.tnct * 0.1)
@@ -978,11 +1136,10 @@ def apply_extra_tms_checks(
                 is_err = False
                 if is_uq and other_cnt > 0:
                     if other_tn <= 0:
-                        msg = f"CẦN KT UQ: Có tên tại {other_cnt} nơi khác trên TMS (TNCT=0, kiểm tra cột tiền file TMS)"
+                        msg = f"CẦN KT UQ: Có tên tại {other_cnt} nơi khác trên TMS (chưa có số tiền trên dòng này)"
                         is_err = True
                     # ƯU TIÊN SỐ 1: Nếu TN nơi khác < 120tr VÀ tổng TNCT tất cả các nơi dưới mức giảm trừ bản thân năm
                     # (<108tr trước 2020; <132tr từ 2020-2025; <186tr từ 2026) -> Không phát sinh thuế phải nộp -> VẪN ĐỦ ĐK ỦY QUYỀN
-                    # (kể cả khi nơi kia ghi trên 05-1 lúc chuyển việc hoặc 05-2 chưa khấu trừ 10%!)
                     elif other_tn < 120_000_000 and tot_all_tn < self_yr:
                         msg = (
                             f"Đủ ĐK UQ (Tổng TNCT các nơi {tot_all_tn:,.0f} đ < {self_yr // 1_000_000}tr "
@@ -1051,9 +1208,10 @@ def apply_extra_tms_checks(
                 ws2.column_dimensions[get_column_letter(cc)].width = w
 
             for r in range(4, ws2.max_row + 1):
-                a_txt = _clean_text(ws2.cell(r, 1).value).upper()
+                a_txt_raw = _clean_text(ws2.cell(r, 1).value)
+                a_txt = a_txt_raw.upper()
                 b_txt = _clean_text(ws2.cell(r, 2).value)
-                if any(k in a_txt for k in ("TỔNG CỘNG", "CÁ NHÂN CƯ TRÚ", "CÁ NHÂN KHÔNG CƯ TRÚ")) or "TỔNG CỘNG" in b_txt.upper():
+                if _is_total_row_label(a_txt_raw, b_txt) or any(k in a_txt for k in ("CÁ NHÂN CƯ TRÚ", "CÁ NHÂN KHÔNG CƯ TRÚ")):
                     continue
                 if not b_txt and not _clean_text(ws2.cell(r, 3).value):
                     continue
@@ -1063,20 +1221,62 @@ def apply_extra_tms_checks(
                 here_tn = float(ws2.cell(r, 7).value or 0)
                 here_kt = float(ws2.cell(r, 11).value or 0)
                 if not has_mi_for_year:
-                    c_tn = ws2.cell(r, 18, 0)
-                    c_tn.number_format = NUM
-                    c_tn.alignment = al_r
+                    c_tn = ws2.cell(r, 18, "")
+                    c_tn.alignment = al_c
                     c_tn.font = f_reg
                     c_tn.border = b_thin
-                    c_msg = ws2.cell(r, 19, f"CẢNH BÁO: KHÔNG ĐỌC ĐƯỢC DỮ LIỆU TMS NĂM {yr} (KT ĐỊNH DẠNG/CỘT NĂM)")
+                    c_msg = ws2.cell(r, 19, f"CHƯA CÓ / KHÔNG ĐỌC ĐƯỢC BẢNG TNNN TMS NĂM {yr}")
                     c_msg.alignment = al_l
                     c_msg.font = f_bold
                     c_msg.border = b_thin
                     c_msg.fill = fill_warn
                     continue
                 others = evaluate_multi_income_for_person(mst, cccd, comp_mst, yr, multi_income_records or ())
-                other_tn = sum(x.tnct for x in others)
                 other_cnt = len(others)
+                others_have_amt = any(x.has_amount_col for x in others)
+                has_payer_detail = any(bool(x.mst_tcct or x.ten_tcct) for x in others)
+
+                if not year_has_amt_col or (other_cnt > 0 and not others_have_amt):
+                    c_tn = ws2.cell(r, 18, "")
+                    c_tn.alignment = al_c
+                    c_tn.font = f_reg
+                    c_tn.border = b_thin
+                    place_desc = (
+                        f"Có thu nhập tại {other_cnt} nơi khác trên TMS"
+                        if has_payer_detail
+                        else "Có tên trong DS thu nhập nhiều nơi TMS"
+                    )
+                    is_err = False
+                    if not is_nonres and here_tn >= 2_000_000 and here_kt + 1000 < round(here_tn * 0.1):
+                        if other_cnt > 0 or here_tn > self_yr:
+                            msg = (
+                                f"PHẢI KHẤU TRỪ 10% (Bác CK 08): {place_desc} (Bảng TMS năm {yr} không có số tiền)"
+                                if other_cnt > 0
+                                else f"PHẢI KHẤU TRỪ 10% (Bác CK 08): TN tại đơn vị {here_tn:,.0f} đ > mức giảm trừ"
+                            )
+                            is_err = True
+                        else:
+                            msg = "Chưa thấy tên trong DS TNNN TMS (KT hồ sơ Cam kết 08)"
+                    elif other_cnt > 0:
+                        msg = f"Đã KT đủ ({place_desc} - Bảng TMS năm {yr} không có số tiền)"
+                    else:
+                        msg = "Hợp lệ"
+
+                    c_msg = ws2.cell(r, 19, msg)
+                    c_msg.alignment = al_l
+                    c_msg.font = f_bold if is_err else f_reg
+                    c_msg.border = b_thin
+                    if is_err:
+                        summary["kt10_warnings_052"] += 1
+                        c_tn.fill = fill_err
+                        c_msg.fill = fill_err
+                    elif other_cnt > 0:
+                        c_msg.fill = fill_warn
+                    else:
+                        c_msg.fill = fill_ok
+                    continue
+
+                other_tn = sum(x.tnct for x in others)
                 tot_all_tn = here_tn + other_tn
 
                 c_tn = ws2.cell(r, 18, round(other_tn))
@@ -1143,9 +1343,9 @@ def apply_extra_tms_checks(
             ten_npt = _clean_text(ws3.cell(r, 4).value)
             mst_npt = clean_mst(ws3.cell(r, 6).value)
             so_gt = _clean_id(ws3.cell(r, 8).value)
-            if not mst_npt and not ten_npt:
+            if _is_total_row_label(_clean_text(ws3.cell(r, 1).value), ten_nnt):
                 continue
-            if "TỔNG CỘNG" in (_clean_text(ws3.cell(r, 1).value) + " " + ten_nnt).upper():
+            if not mst_npt and not ten_npt:
                 continue
             d_from = parse_ym(_clean_text(ws3.cell(r, 10).value))
             d_to = parse_ym(_clean_text(ws3.cell(r, 11).value))
@@ -1157,13 +1357,13 @@ def apply_extra_tms_checks(
                 is_hkd_err, hkd_msg = False, "(Chưa nạp Danh bạ NPT)"
             c_hkd = ws3.cell(r, 23, hkd_msg)
             c_hkd.alignment = al_l
-            c_hkd.font = f_bold if is_hkd_err else f_reg
+            c_hkd.font = f_bold if (is_hkd_err or not mst_npt) else f_reg
             c_hkd.border = b_thin
             if is_hkd_err:
                 summary["hkd_warnings_053"] += 1
                 c_hkd.fill = fill_err
             elif npt_dir_records:
-                c_hkd.fill = fill_ok
+                c_hkd.fill = fill_warn if not mst_npt else fill_ok
 
             # Cột X (24): DS NPT có thu nhập
             if npt_income_records:
@@ -1172,17 +1372,19 @@ def apply_extra_tms_checks(
                 is_inc_err, inc_msg = False, "(Chưa nạp DS NPT có TN)"
             c_inc = ws3.cell(r, 24, inc_msg)
             c_inc.alignment = al_l
-            c_inc.font = f_bold if is_inc_err else f_reg
+            c_inc.font = f_bold if (is_inc_err or not mst_npt) else f_reg
             c_inc.border = b_thin
             if is_inc_err:
                 summary["npt_inc_warnings_053"] += 1
                 c_inc.fill = fill_err
             elif npt_income_records:
-                c_inc.fill = fill_ok
+                c_inc.fill = fill_warn if not mst_npt else fill_ok
 
-            # Nếu NPT vi phạm Hộ kinh doanh hoặc Thu nhập vượt ngưỡng -> loại trừ toàn bộ số tháng giảm trừ (L) trên 05-3
-            if (is_hkd_err or is_inc_err) and _clean_text(ws3.cell(3, 20).value) == "[DC9]":
-                ws3.cell(r, 20, f"=L{r}")
+            # Nếu NPT vi phạm Hộ kinh doanh hoặc Thu nhập vượt ngưỡng (hoặc không có MST NPT) -> số tháng hợp lệ S=0, loại trừ toàn bộ số tháng L trên 05-3
+            if (is_hkd_err or is_inc_err or not mst_npt) and _clean_text(ws3.cell(3, 20).value) == "[DC9]":
+                ws3.cell(r, 19, 0)
+                ws3.cell(r, 20, f"=MAX(0,L{r}-S{r})")
+                ws3.cell(r, 19).fill = fill_err
                 ws3.cell(r, 20).fill = fill_err
                 ws3.cell(r, 21).fill = fill_err
 
@@ -1291,29 +1493,41 @@ def export_yearly_tncn_with_audit(
 
 def reconcile_existing_tncn_excel(
     excel_path: str,
-    tms_npt_path: str,
+    tms_npt_path: str = "",
     tax_year: Optional[int] = None,
     multi_income_paths: Optional[Sequence[str]] = None,
     npt_dir_paths: Optional[Sequence[str]] = None,
     npt_income_paths: Optional[Sequence[str]] = None,
+    tms_npt_paths: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Đối chiếu trực tiếp NPT trên sheet '05-3' + test nhanh 05-1/05-2 + 3 nguồn TMS mở rộng của file Excel QTT_TNCN_YYYY.xlsx đã xuất sẵn."""
-    tms_rows = parse_tms_npt_file(tms_npt_path) if (tms_npt_path and os.path.isfile(tms_npt_path)) else []
+    all_tms: List[str] = []
+    if tms_npt_path and os.path.isfile(tms_npt_path):
+        all_tms.append(tms_npt_path)
+    if tms_npt_paths:
+        for tp in tms_npt_paths:
+            if tp and os.path.isfile(tp) and tp not in all_tms:
+                all_tms.append(tp)
+    tms_rows: List[TmsNptRow] = []
+    for tp in all_tms:
+        tms_rows.extend(parse_tms_npt_file(tp))
+
     wb = openpyxl.load_workbook(excel_path)
-    stats = reconcile_053_inplace(wb, tms_rows, tax_year=tax_year) if "05-3" in wb.sheetnames else {}
+    eff_year = tax_year or _extract_year_from_wb(wb, excel_path)
+    stats = reconcile_053_inplace(wb, tms_rows, tax_year=eff_year) if "05-3" in wb.sheetnames else {}
     multi_inc = parse_multi_income_files(multi_income_paths) if multi_income_paths else []
     npt_dir = parse_npt_directory_files(npt_dir_paths) if npt_dir_paths else []
     npt_inc = parse_npt_income_files(npt_income_paths) if npt_income_paths else []
     if multi_inc or npt_dir or npt_inc or multi_income_paths:
         extra_st = apply_extra_tms_checks(
             wb,
-            tax_year=tax_year,
+            tax_year=eff_year,
             multi_income_records=multi_inc,
             npt_dir_records=npt_dir,
             npt_income_records=npt_inc,
             multi_income_requested=bool(multi_income_paths),
         )
         stats.update(extra_st)
-    add_quick_test_formulas_051_052(wb, tax_year=tax_year)
+    add_quick_test_formulas_051_052(wb, tax_year=eff_year)
     wb.save(excel_path)
     return stats

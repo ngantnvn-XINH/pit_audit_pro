@@ -57,6 +57,9 @@ def clean_mst(val: Any) -> str:
     s = re.sub(r"[–—−‐]", "-", s)
     if not s or s.replace("-", "").strip("0") == "":
         return ""
+    # MST hợp lệ tại VN bắt buộc phải chứa tối thiểu 7 chữ số (loại trừ các chuỗi ghi chú như 'Chưa có', 'Không', 'N/A', '-', '01'...)
+    if len(re.sub(r"\D", "", s)) < 7:
+        return ""
 
     if "-" in s:
         parts = s.split("-", 1)

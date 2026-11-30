@@ -562,17 +562,18 @@ class PitAuditProApp:
         if not excel_path:
             return
 
-        tms_path = self.tms_files[0] if (self.tms_files and os.path.isfile(self.tms_files[0])) else ""
-        if not tms_path:
+        valid_tms_list = [p for p in self.tms_files if os.path.isfile(p)]
+        if not valid_tms_list:
             tms_path = filedialog.askopenfilename(
-                title="Bước 2/2: Chọn file Người phụ thuộc kết xuất từ TMS (.xlsx / .csv)",
-                filetypes=[("Excel / CSV", "*.xlsx *.csv"), ("All files", "*.*")],
+                title="Bước 2/2: Chọn file Người phụ thuộc kết xuất từ TMS (.xls / .xlsx / .csv)",
+                filetypes=[("Excel / CSV", "*.xls *.xlsx *.csv"), ("All files", "*.*")],
             )
             if not tms_path:
                 return
             norm_t = os.path.normpath(tms_path)
             if norm_t not in self.tms_files:
                 self.tms_files.append(norm_t)
+            valid_tms_list = [norm_t]
             self.var_tms_path.set("; ".join(os.path.basename(x) for x in self.tms_files) + f" ({len(self.tms_files)} file)")
 
         multi_inc_list = list(self.multi_income_files)
@@ -588,7 +589,7 @@ class PitAuditProApp:
             try:
                 st = reconcile_existing_tncn_excel(
                     excel_path,
-                    tms_path,
+                    tms_npt_paths=valid_tms_list,
                     multi_income_paths=multi_inc_list,
                     npt_dir_paths=npt_dir_list,
                     npt_income_paths=npt_inc_list,

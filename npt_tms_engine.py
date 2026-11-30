@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import openpyxl
 
-from tabular_reader import read_first_sheet_rows
+from tabular_reader import read_first_sheet_rows, read_tabular_sheets
 from xml_05qtt_parser import Row053, clean_mst
 
 
@@ -251,93 +251,101 @@ class NptAuditResultRow:
 
 
 def parse_tms_npt_file(file_path: str) -> List[TmsNptRow]:
-    raw_rows = read_first_sheet_rows(file_path)
-
-    hdr_idx: Optional[int] = None
-    cmap: Dict[str, int] = {}
-    thang_cols: List[int] = []
-    for idx, row in enumerate(raw_rows[:30]):
-        cells = [_clean_text(c).lower() for c in row]
-        if any("mst nnt" in c for c in cells) and any("mst npt" in c for c in cells):
-            hdr_idx = idx
-            for c_i, h in enumerate(cells):
-                if "ngày tạo" in h or "ngày tạo" in h:
-                    cmap.setdefault("ngay_tao", c_i)
-                elif h.startswith("ngày tđ") or "ngày thay đổi" in h:
-                    cmap.setdefault("ngay_td", c_i)
-                elif "mst nnt" in h:
-                    cmap.setdefault("mst_nnt", c_i)
-                elif "tên nnt" in h:
-                    cmap.setdefault("ten_nnt", c_i)
-                elif "mst npt" in h:
-                    cmap.setdefault("mst_npt", c_i)
-                elif "tên npt" in h:
-                    cmap.setdefault("ten_npt", c_i)
-                elif "trạng thái npt" in h:
-                    cmap.setdefault("trang_thai", c_i)
-                elif "ngày sinh" in h:
-                    cmap.setdefault("ngay_sinh", c_i)
-                elif h in ("cmnd", "cccd", "cmnd/cccd", "số giấy tờ"):
-                    cmap.setdefault("cmnd", c_i)
-                elif "quan hệ" in h:
-                    cmap.setdefault("quan_he", c_i)
-                elif h in ("tháng", "tháng") or "từ tháng" in h or "đến tháng" in h:
-                    thang_cols.append(c_i)
-                elif "mẫu bk" in h or "mẫu tk" in h:
-                    cmap.setdefault("mau_tk", c_i)
-                elif "hộ chiếu" in h:
-                    cmap.setdefault("ho_chieu", c_i)
-                elif "gks/số" in h or "số gks" in h:
-                    cmap.setdefault("gks_so", c_i)
-                elif h.startswith("mã trạng t"):
-                    cmap.setdefault("ma_tt", c_i)
-            break
-
-    if hdr_idx is None:
-        raise ValueError("Không tìm thấy tiêu đề 'MST NNT' & 'MST NPT' trong file NPT hệ thống.")
-    if len(thang_cols) >= 1:
-        cmap["tu_thang"] = thang_cols[0]
-    if len(thang_cols) >= 2:
-        cmap["den_thang"] = thang_cols[1]
-
-    def _g(row: Sequence[Any], k: str) -> Any:
-        i = cmap.get(k)
-        return row[i] if (i is not None and i < len(row)) else None
-
+    sheets_map = read_tabular_sheets(file_path)
     out: List[TmsNptRow] = []
-    for row in raw_rows[hdr_idx + 1:]:
-        mst_nnt = clean_mst(_g(row, "mst_nnt"))
-        mst_npt = clean_mst(_g(row, "mst_npt"))
-        ten_npt = _clean_text(_g(row, "ten_npt"))
-        if not mst_nnt and not mst_npt and not ten_npt:
+    found_any_header = False
+
+    for raw_rows in sheets_map.values():
+        if not raw_rows:
             continue
-        nt = _clean_text(_g(row, "ngay_tao"))
-        ntd = _clean_text(_g(row, "ngay_td"))
-        tu_thang, den_thang = _normalize_ym_range(
-            parse_ym(_g(row, "tu_thang")),
-            parse_ym(_g(row, "den_thang")),
-        )
-        out.append(
-            TmsNptRow(
-                ngay_tao=nt,
-                ngay_td=ntd,
-                mst_nnt=mst_nnt,
-                ten_nnt=_clean_text(_g(row, "ten_nnt")),
-                mst_npt=mst_npt,
-                ten_npt=ten_npt,
-                trang_thai=_clean_text(_g(row, "trang_thai")),
-                ma_tt=_clean_text(_g(row, "ma_tt")),
-                ngay_sinh=_clean_text(_g(row, "ngay_sinh")),
-                cmnd=_clean_id(_g(row, "cmnd")),
-                ho_chieu=_clean_id(_g(row, "ho_chieu")),
-                quan_he=_clean_text(_g(row, "quan_he")),
-                tu_thang=tu_thang,
-                den_thang=den_thang,
-                mau_tk=_clean_text(_g(row, "mau_tk")),
-                gks_so=_clean_text(_g(row, "gks_so")),
-                sort_date=max(_parse_dmy(nt), _parse_dmy(ntd)),
+        hdr_idx: Optional[int] = None
+        cmap: Dict[str, int] = {}
+        thang_cols: List[int] = []
+        for idx, row in enumerate(raw_rows[:30]):
+            cells = [_clean_text(c).lower() for c in row]
+            if any("mst nnt" in c for c in cells) and any("mst npt" in c for c in cells):
+                hdr_idx = idx
+                for c_i, h in enumerate(cells):
+                    if "ngày tạo" in h or "ngày tạo" in h:
+                        cmap.setdefault("ngay_tao", c_i)
+                    elif h.startswith("ngày tđ") or "ngày thay đổi" in h:
+                        cmap.setdefault("ngay_td", c_i)
+                    elif "mst nnt" in h:
+                        cmap.setdefault("mst_nnt", c_i)
+                    elif "tên nnt" in h:
+                        cmap.setdefault("ten_nnt", c_i)
+                    elif "mst npt" in h:
+                        cmap.setdefault("mst_npt", c_i)
+                    elif "tên npt" in h:
+                        cmap.setdefault("ten_npt", c_i)
+                    elif "trạng thái npt" in h:
+                        cmap.setdefault("trang_thai", c_i)
+                    elif "ngày sinh" in h:
+                        cmap.setdefault("ngay_sinh", c_i)
+                    elif h in ("cmnd", "cccd", "cmnd/cccd", "số giấy tờ"):
+                        cmap.setdefault("cmnd", c_i)
+                    elif "quan hệ" in h:
+                        cmap.setdefault("quan_he", c_i)
+                    elif h in ("tháng", "tháng") or "từ tháng" in h or "đến tháng" in h:
+                        thang_cols.append(c_i)
+                    elif "mẫu bk" in h or "mẫu tk" in h:
+                        cmap.setdefault("mau_tk", c_i)
+                    elif "hộ chiếu" in h:
+                        cmap.setdefault("ho_chieu", c_i)
+                    elif "gks/số" in h or "số gks" in h:
+                        cmap.setdefault("gks_so", c_i)
+                    elif h.startswith("mã trạng t"):
+                        cmap.setdefault("ma_tt", c_i)
+                break
+
+        if hdr_idx is None:
+            continue
+        found_any_header = True
+        if len(thang_cols) >= 1:
+            cmap["tu_thang"] = thang_cols[0]
+        if len(thang_cols) >= 2:
+            cmap["den_thang"] = thang_cols[1]
+
+        def _g(row: Sequence[Any], k: str) -> Any:
+            i = cmap.get(k)
+            return row[i] if (i is not None and i < len(row)) else None
+
+        for row in raw_rows[hdr_idx + 1:]:
+            mst_nnt = clean_mst(_g(row, "mst_nnt"))
+            mst_npt = clean_mst(_g(row, "mst_npt"))
+            ten_npt = _clean_text(_g(row, "ten_npt"))
+            if not mst_nnt and not mst_npt and not ten_npt:
+                continue
+            nt = _clean_text(_g(row, "ngay_tao"))
+            ntd = _clean_text(_g(row, "ngay_td"))
+            tu_thang, den_thang = _normalize_ym_range(
+                parse_ym(_g(row, "tu_thang")),
+                parse_ym(_g(row, "den_thang")),
             )
-        )
+            out.append(
+                TmsNptRow(
+                    ngay_tao=nt,
+                    ngay_td=ntd,
+                    mst_nnt=mst_nnt,
+                    ten_nnt=_clean_text(_g(row, "ten_nnt")),
+                    mst_npt=mst_npt,
+                    ten_npt=ten_npt,
+                    trang_thai=_clean_text(_g(row, "trang_thai")),
+                    ma_tt=_clean_text(_g(row, "ma_tt")),
+                    ngay_sinh=_clean_text(_g(row, "ngay_sinh")),
+                    cmnd=_clean_id(_g(row, "cmnd")),
+                    ho_chieu=_clean_id(_g(row, "ho_chieu")),
+                    quan_he=_clean_text(_g(row, "quan_he")),
+                    tu_thang=tu_thang,
+                    den_thang=den_thang,
+                    mau_tk=_clean_text(_g(row, "mau_tk")),
+                    gks_so=_clean_text(_g(row, "gks_so")),
+                    sort_date=max(_parse_dmy(nt), _parse_dmy(ntd)),
+                )
+            )
+
+    if not found_any_header:
+        raise ValueError("Không tìm thấy tiêu đề 'MST NNT' & 'MST NPT' trong file NPT hệ thống.")
     return out
 
 
@@ -491,7 +499,7 @@ def audit_dependents(
         keys: List[str] = []
         if r.mst_npt:
             keys.append(f"MST:{r.mst_npt}")
-        if r.so_gt:
+        if r.so_gt and len(re.sub(r"\W", "", r.so_gt)) >= 8:
             keys.append(f"DOC:{_norm_no_zero(r.so_gt)}")
         if r.ho_ten_npt and dob is not None:
             keys.append(f"NAME:{_norm_name(r.ho_ten_npt)}|{dob.isoformat()}")
@@ -541,7 +549,7 @@ def audit_dependents(
                 for k_npt in _mst_keys(r.mst_npt):
                     if k_npt in by_npt_only:
                         candidates.extend(by_npt_only[k_npt])
-            if r.so_gt and _norm_no_zero(r.so_gt) in by_doc_only:
+            if r.so_gt and len(re.sub(r"\W", "", r.so_gt)) >= 8 and _norm_no_zero(r.so_gt) in by_doc_only:
                 candidates.extend(by_doc_only[_norm_no_zero(r.so_gt)])
             # Gom theo từng MST NNT khác và lấy bản hiệu lực mới nhất của NNT đó
             other_grouped: Dict[str, List[TmsNptRow]] = {}
@@ -560,64 +568,76 @@ def audit_dependents(
         dup_status = "; ".join(dup_reasons) if is_dup else "Không trùng"
 
         # 3. ĐỐI CHIẾU THỜI GIAN & TRẠNG THÁI VỚI TMS (HỢP NHẤT TOÀN BỘ LỊCH SỬ NHIỀU DÒNG)
+        # QUY TẮC BẮT BUỘC (Điểm c.2.1, g K1 Đ9 TT 111/2013):
+        # Người phụ thuộc KHÔNG CÓ MÃ SỐ THUẾ (r.mst_npt trống) -> Không đối chiếu được đăng ký trên hệ thống thuế
+        # -> BẮT BUỘC loại trừ toàn bộ số tháng giảm trừ (valid_m = 0), TUYỆT ĐỐI không kết luận KHỚP / Hợp lệ!
         matched: Optional[TmsNptRow] = None
         matched_intervals: List[Tuple[Tuple[int, int], Optional[Tuple[int, int]]]] = []
         matched_recs_map: Dict[int, TmsNptRow] = {}
-        if r.mst_nnt and r.mst_npt:
-            for k_nnt in _mst_keys(r.mst_nnt):
-                for k_npt in _mst_keys(r.mst_npt):
-                    if (k_nnt, k_npt) in by_mst:
-                        for rec in by_mst[(k_nnt, k_npt)]:
-                            matched_recs_map[id(rec)] = rec
-        if r.mst_nnt and r.so_gt:
-            norm_doc = _norm_no_zero(r.so_gt)
-            for k_nnt in _mst_keys(r.mst_nnt):
-                if (k_nnt, norm_doc) in by_doc:
-                    for rec in by_doc[(k_nnt, norm_doc)]:
-                        matched_recs_map[id(rec)] = rec
-        if matched_recs_map:
-            matched, matched_intervals = _resolve_tms_intervals(list(matched_recs_map.values()))
-
         reasons: List[str] = []
         tms_f_s = ""
         tms_t_s = ""
         tms_st_s = ""
-        valid_m = decl_m
 
-        if tms_rows:
-            if matched is None:
-                cands: List[TmsNptRow] = []
-                if r.mst_npt:
+        if not r.mst_npt:
+            valid_m = 0
+            tms_st_s = "Không có MST NPT"
+            reasons.append("LOẠI TRỪ: NPT KHÔNG CÓ MÃ SỐ THUẾ (KHÔNG ĐỐI CHIẾU ĐƯỢC ĐK HỆ THỐNG)")
+        else:
+            if r.mst_nnt and r.mst_npt:
+                for k_nnt in _mst_keys(r.mst_nnt):
+                    for k_npt in _mst_keys(r.mst_npt):
+                        if (k_nnt, k_npt) in by_mst:
+                            for rec in by_mst[(k_nnt, k_npt)]:
+                                matched_recs_map[id(rec)] = rec
+            # Chỉ fallback khớp CMND/CCCD khi giấy tờ đủ độ dài định danh (>= 8 ký tự, tránh khớp nhầm số GKS ngắn '01', '1')
+            if not matched_recs_map and r.mst_nnt and r.so_gt and len(re.sub(r"\W", "", r.so_gt)) >= 8:
+                norm_doc = _norm_no_zero(r.so_gt)
+                for k_nnt in _mst_keys(r.mst_nnt):
+                    if (k_nnt, norm_doc) in by_doc:
+                        for rec in by_doc[(k_nnt, norm_doc)]:
+                            if not rec.mst_npt or _is_same_mst(rec.mst_npt, r.mst_npt):
+                                matched_recs_map[id(rec)] = rec
+            if matched_recs_map:
+                matched, matched_intervals = _resolve_tms_intervals(list(matched_recs_map.values()))
+
+            valid_m = decl_m
+            if tms_rows:
+                if matched is None:
+                    cands: List[TmsNptRow] = []
                     for k_npt in _mst_keys(r.mst_npt):
                         if k_npt in by_npt_only:
                             cands.extend(by_npt_only[k_npt])
-                if cands:
-                    same_nnt_recs = [x for x in cands if _is_same_mst(x.mst_nnt, r.mst_nnt)]
-                    if same_nnt_recs:
-                        matched, matched_intervals = _resolve_tms_intervals(same_nnt_recs)
+                    if cands:
+                        same_nnt_recs = [x for x in cands if _is_same_mst(x.mst_nnt, r.mst_nnt)]
+                        if same_nnt_recs:
+                            matched, matched_intervals = _resolve_tms_intervals(same_nnt_recs)
+                        else:
+                            others = sorted({clean_mst(x.mst_nnt) for x in cands if not _is_same_mst(x.mst_nnt, r.mst_nnt)})
+                            reasons.append(f"ĐĂNG KÝ CHO NNT KHÁC ({', '.join(others[:2])})")
+                            valid_m = 0
                     else:
-                        others = sorted({clean_mst(x.mst_nnt) for x in cands if not _is_same_mst(x.mst_nnt, r.mst_nnt)})
-                        reasons.append(f"ĐĂNG KÝ CHO NNT KHÁC ({', '.join(others[:2])})")
+                        reasons.append("CHƯA ĐĂNG KÝ TRÊN HỆ THỐNG")
                         valid_m = 0
-                else:
-                    reasons.append("CHƯA ĐĂNG KÝ TRÊN HỆ THỐNG")
-                    valid_m = 0
 
-            if matched is not None:
-                tms_f_s, tms_t_s = _format_tms_intervals(matched_intervals)
-                tms_st_s = f"{matched.ma_tt} - {matched.trang_thai}".strip(" -")
-                if matched.ma_tt and matched.ma_tt != "00":
-                    reasons.append(f"MST NPT NGỪNG HĐ (Mã {matched.ma_tt})")
-                if not matched_intervals:
-                    reasons.append("CẦN KIỂM TRA (TMS THIẾU TỪ THÁNG)")
-                    valid_m = 0
-                elif ym_f and ym_t:
-                    valid_m = _intervals_overlap_multi(ym_f, ym_t, matched_intervals)
-                    if valid_m < decl_m:
-                        reasons.append(
-                            "NGOÀI THỜI GIAN ĐĂNG KÝ TMS" if valid_m == 0
-                            else f"VƯỢT THỜI GIAN ĐĂNG KÝ ({decl_m - valid_m} tháng)"
-                        )
+                if matched is not None:
+                    tms_f_s, tms_t_s = _format_tms_intervals(matched_intervals)
+                    tms_st_s = f"{matched.ma_tt} - {matched.trang_thai}".strip(" -")
+                    if matched.ma_tt and matched.ma_tt != "00":
+                        reasons.append(f"MST NPT NGỪNG HĐ (Mã {matched.ma_tt})")
+                    if not matched_intervals:
+                        reasons.append("CẦN KIỂM TRA (TMS THIẾU TỪ THÁNG)")
+                        valid_m = 0
+                    elif ym_f and ym_t:
+                        valid_m = _intervals_overlap_multi(ym_f, ym_t, matched_intervals)
+                        if valid_m < decl_m:
+                            reasons.append(
+                                "NGOÀI THỜI GIAN ĐĂNG KÝ TMS" if valid_m == 0
+                                else f"VƯỢT THỜI GIAN ĐĂNG KÝ ({decl_m - valid_m} tháng)"
+                            )
+            else:
+                tms_st_s = "Chưa nạp file TMS"
+                reasons.append("CHƯA NẠP DỮ LIỆU TMS ĐỂ ĐỐI CHIẾU")
 
         if not is_age_ok:
             reasons.append(age_status)
