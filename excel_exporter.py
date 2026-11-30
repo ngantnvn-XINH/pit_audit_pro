@@ -1533,6 +1533,7 @@ def write_sheet_tncn_pl(
         if is_tt156:
             # Trong TT156/92 (maTKhai=395): ct12_ten là Quốc tịch, ct13 là CMND/Hộ chiếu,
             # ct14_ten là Quan hệ với NNT, ct15/ct16 là Quyển số/Số GKS, còn ct21 là Từ tháng, ct22 là Đến tháng!
+            # TUYỆT ĐỐI không fallback sang ct15/ct16 (Quyển số / Số GKS) khi ct22 trống!
             col_candidates = [
                 ("stt", ("stt",)),
                 ("hoVaTen", ("ct07", "hoVaTen", "07")),
@@ -1543,8 +1544,8 @@ def write_sheet_tncn_pl(
                 ("loaiGiayTo", ("loaiGiayTo", "ct12_ten", "ct12")),
                 ("soGiayTo", ("ct13", "soGiayTo", "13")),
                 ("quanHe", ("ct14_ten", "quanHe", "ct14", "14")),
-                ("tuThang", ("ct21", "tuThang", "ct15", "15")),
-                ("denThang", ("ct22", "denThang", "ct16", "16")),
+                ("tuThang", ("ct21", "tuThang")),
+                ("denThang", ("ct22", "denThang")),
             ]
         else:
             col_candidates = [
@@ -1575,7 +1576,17 @@ def write_sheet_tncn_pl(
             else:
                 val = _first_not_none(r, cand_keys)
 
-                # Xử lý thông minh cho 05-3 TT156 khi NPT là trẻ em khai theo Giấy khai sinh (ct13 trống nhưng có ct15/ct16)
+                # Xử lý thông minh cho 05-3 TT156:
+                # (a) Nếu dữ liệu thực chất mang thẻ TT80 (không có ct21/ct22/ct17..ct20 mà ct15/ct16 có dạng MM/YYYY) thì mới lấy ct15/ct16 làm tháng
+                # (b) Khi NPT là trẻ em khai theo Giấy khai sinh (ct13 trống nhưng có ct15/ct16 là Quyển số / Số GKS)
+                if sheet_type == "05-3" and is_tt156 and val is None and field_name in ("tuThang", "denThang"):
+                    if not any(k in r for k in ("ct21", "ct22", "ct17", "ct18", "ct19", "ct20")):
+                        alt_k = "ct15" if field_name == "tuThang" else "ct16"
+                        cand_m = _first_not_none(r, (alt_k,))
+                        if cand_m is not None and re.fullmatch(r"\d{1,2}[/.\-]\d{4}", str(cand_m).strip()):
+                            val = str(cand_m).strip()
+                            row_is_156 = False
+
                 if sheet_type == "05-3" and row_is_156:
                     if field_name == "soGiayTo" and (val is None or str(val).strip() == ""):
                         q_so = _first_not_none(r, ("ct15",))

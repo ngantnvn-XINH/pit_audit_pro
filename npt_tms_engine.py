@@ -71,8 +71,8 @@ def _norm_name(val: str) -> str:
     return re.sub(r"\s+", " ", _clean_text(val).lower()).strip()
 
 
-def parse_ym(val: Any) -> Optional[Tuple[int, int]]:
-    if val is None:
+def parse_ym(val: Any, default_year: Optional[int] = None) -> Optional[Tuple[int, int]]:
+    if val is None or isinstance(val, bool):
         return None
     if isinstance(val, (datetime.date, datetime.datetime)):
         return (val.year, val.month)
@@ -81,27 +81,75 @@ def parse_ym(val: Any) -> Optional[Tuple[int, int]]:
         return None
     if s.endswith(".0") and s[:-2].isdigit():
         s = s[:-2]
+    # Bỏ tiền tố 'Tháng ', 'T' nếu có (VD: 'Tháng 02/2016', 'T2/2016')
+    s_clean = re.sub(r"^(?:tháng|thang|t)\s*", "", s, flags=re.IGNORECASE).strip()
+    if not s_clean or s_clean.replace("/", "").replace("-", "").replace(".", "").strip("0") == "":
+        return None
 
-    m1 = re.fullmatch(r"(\d{1,2})[/.\-](\d{4})", s)
+    m1 = re.fullmatch(r"(\d{1,2})[/.\-](\d{4})", s_clean)
     if m1:
         mo, yr = int(m1.group(1)), int(m1.group(2))
         if 1 <= mo <= 12 and 1990 <= yr <= 2100:
             return (yr, mo)
-    m2 = re.fullmatch(r"(\d{4})[/.\-](\d{1,2})", s)
+    m2 = re.fullmatch(r"(\d{4})[/.\-](\d{1,2})", s_clean)
     if m2:
         yr, mo = int(m2.group(1)), int(m2.group(2))
         if 1 <= mo <= 12 and 1990 <= yr <= 2100:
             return (yr, mo)
-    digits = re.sub(r"\D", "", s)
+    # Hỗ trợ chuỗi ngày đầy đủ dd/mm/yyyy hoặc yyyy-mm-dd
+    d_full = parse_date_flexible(s_clean)
+    if d_full is not None and 1990 <= d_full.year <= 2100:
+        return (d_full.year, d_full.month)
+
+    digits = re.sub(r"\D", "", s_clean)
     if len(digits) == 5:
         mo, yr = int(digits[0]), int(digits[1:])
         if 1 <= mo <= 9 and 1990 <= yr <= 2100:
             return (yr, mo)
     elif len(digits) == 6:
-        mo, yr = int(digits[:2]), int(digits[2:])
-        if 1 <= mo <= 12 and 1990 <= yr <= 2100:
-            return (yr, mo)
+        mo1, yr1 = int(digits[:2]), int(digits[2:])
+        if 1 <= mo1 <= 12 and 1990 <= yr1 <= 2100:
+            return (yr1, mo1)
+        yr2, mo2 = int(digits[:4]), int(digits[4:])
+        if 1990 <= yr2 <= 2100 and 1 <= mo2 <= 12:
+            return (yr2, mo2)
+    elif default_year is not None and s_clean.isdigit() and 1 <= int(s_clean) <= 12:
+        return (default_year, int(s_clean))
     return None
+
+
+def resolve_053_interval_in_year(
+    tu_raw: Any,
+    den_raw: Any,
+    tax_year: int,
+) -> Tuple[Optional[Tuple[int, int]], Optional[Tuple[int, int]], int]:
+    """
+    Tính chính xác khoảng [Từ tháng .. Đến tháng] và số tháng giảm trừ trên 05-3 TRONG NĂM TÍNH THUẾ `tax_year` (tối đa 12 tháng):
+    - Nếu 05-3 ghi ngược Từ tháng > Đến tháng (VD: 03/2016 -> 03/2013): tự động đảo lại thành 03/2013 -> 03/2016.
+    - Nếu bỏ trống Đến tháng (VD: Từ tháng = 02/2016, Đến tháng = trống): tính từ 02/2016 đến 12/2016 = 11 tháng!
+      (Nếu Từ tháng <= 01/2016 và Đến tháng trống -> trong năm 2016 là 01/2016..12/2016 = 12 tháng!).
+    - Nếu bỏ trống Từ tháng mà có Đến tháng (VD: Đến tháng = 08/2016): tính 01/2016..08/2016 = 8 tháng.
+    - Nếu cả Từ tháng và Đến tháng đều bỏ trống trên dòng 05-3 của năm đó: tính trọn năm 12 tháng (01/tax_year..12/tax_year).
+    - Luôn giới hạn (clamp) trong biên [01/tax_year .. 12/tax_year].
+    """
+    ym_f = parse_ym(tu_raw, default_year=tax_year)
+    ym_t = parse_ym(den_raw, default_year=tax_year)
+    ym_f, ym_t = _normalize_ym_range(ym_f, ym_t)
+
+    yr_s = (tax_year, 1)
+    yr_e = (tax_year, 12)
+    if ym_f is not None and ym_t is None:
+        ym_t = yr_e
+    elif ym_f is None and ym_t is not None:
+        ym_f = yr_s
+    elif ym_f is None and ym_t is None:
+        ym_f, ym_t = yr_s, yr_e
+
+    s_idx = max(ym_idx(yr_s), ym_idx(ym_f))
+    e_idx = min(ym_idx(yr_e), ym_idx(ym_t))
+    if e_idx < s_idx:
+        return (None, None, 0)
+    return (_idx_to_ym(s_idx), _idx_to_ym(e_idx), e_idx - s_idx + 1)
 
 
 def fmt_ym(ym: Optional[Tuple[int, int]]) -> str:
@@ -259,34 +307,59 @@ def parse_tms_npt_file(file_path: str) -> List[TmsNptRow]:
         if not raw_rows:
             continue
         hdr_idx: Optional[int] = None
+        data_start_idx: int = 0
         cmap: Dict[str, int] = {}
         thang_cols: List[int] = []
         for idx, row in enumerate(raw_rows[:30]):
-            cells = [_clean_text(c).lower() for c in row]
-            if any("mst nnt" in c for c in cells) and any("mst npt" in c for c in cells):
+            cells_r1 = [_clean_text(c).lower() for c in row]
+            cells = list(cells_r1)
+            d_start = idx + 1
+            # Hỗ trợ tiêu đề gộp 2 tầng trên file TMS NPT (VD: 'Thời gian tính giảm trừ' gộp trên 'Từ tháng' | 'Đến tháng')
+            if sum(1 for c in cells_r1 if c) >= 3 and idx + 1 < len(raw_rows):
+                sub_cells = [_clean_text(c).lower() for c in raw_rows[idx + 1]]
+                sub_hits = sum(
+                    1 for sc in sub_cells
+                    if any(k in sc for k in ("từ tháng", "đến tháng", "tháng", "mst", "cmnd", "cccd", "ngày"))
+                )
+                has_mst_digits = any(re.fullmatch(r"\d{9,13}", sc.replace("-", "")) for sc in sub_cells if sc)
+                if sub_hits >= 2 and not has_mst_digits:
+                    d_start = idx + 2
+                    max_len = max(len(cells_r1), len(sub_cells))
+                    cells = [
+                        f"{cells_r1[ci] if ci < len(cells_r1) else ''} {sub_cells[ci] if ci < len(sub_cells) else ''}".strip()
+                        for ci in range(max_len)
+                    ]
+
+            if any("mst nnt" in c or "mã số thuế nnt" in c or "mst người nộp thuế" in c for c in cells) and any(
+                "mst npt" in c or "mã số thuế npt" in c or "mst người phụ thuộc" in c for c in cells
+            ):
                 hdr_idx = idx
+                data_start_idx = d_start
                 for c_i, h in enumerate(cells):
                     if "ngày tạo" in h or "ngày tạo" in h:
                         cmap.setdefault("ngay_tao", c_i)
                     elif h.startswith("ngày tđ") or "ngày thay đổi" in h:
                         cmap.setdefault("ngay_td", c_i)
-                    elif "mst nnt" in h:
+                    elif "mst nnt" in h or "mã số thuế nnt" in h or "mst người nộp thuế" in h:
                         cmap.setdefault("mst_nnt", c_i)
-                    elif "tên nnt" in h:
+                    elif "tên nnt" in h or "họ tên nnt" in h:
                         cmap.setdefault("ten_nnt", c_i)
-                    elif "mst npt" in h:
+                    elif "mst npt" in h or "mã số thuế npt" in h or "mst người phụ thuộc" in h:
                         cmap.setdefault("mst_npt", c_i)
-                    elif "tên npt" in h:
+                    elif "tên npt" in h or "họ tên npt" in h:
                         cmap.setdefault("ten_npt", c_i)
-                    elif "trạng thái npt" in h:
+                    elif "trạng thái npt" in h or "trạng thái" in h and "mã" not in h:
                         cmap.setdefault("trang_thai", c_i)
                     elif "ngày sinh" in h:
                         cmap.setdefault("ngay_sinh", c_i)
-                    elif h in ("cmnd", "cccd", "cmnd/cccd", "số giấy tờ"):
+                    elif h in ("cmnd", "cccd", "cmnd/cccd", "số giấy tờ") or any(k in h for k in ("cmnd", "cccd")):
                         cmap.setdefault("cmnd", c_i)
                     elif "quan hệ" in h:
                         cmap.setdefault("quan_he", c_i)
-                    elif h in ("tháng", "tháng") or "từ tháng" in h or "đến tháng" in h:
+                    elif (
+                        h in ("tháng", "tháng", "từ", "đến")
+                        or any(k in h for k in ("từ tháng", "đến tháng", "giảm trừ từ", "giảm trừ đến", "hiệu lực từ", "hiệu lực đến", "thời gian từ", "thời gian đến", "từ kỳ", "đến kỳ"))
+                    ):
                         thang_cols.append(c_i)
                     elif "mẫu bk" in h or "mẫu tk" in h:
                         cmap.setdefault("mau_tk", c_i)
@@ -294,7 +367,7 @@ def parse_tms_npt_file(file_path: str) -> List[TmsNptRow]:
                         cmap.setdefault("ho_chieu", c_i)
                     elif "gks/số" in h or "số gks" in h:
                         cmap.setdefault("gks_so", c_i)
-                    elif h.startswith("mã trạng t"):
+                    elif h.startswith("mã trạng t") or "mã tt" in h:
                         cmap.setdefault("ma_tt", c_i)
                 break
 
@@ -310,7 +383,7 @@ def parse_tms_npt_file(file_path: str) -> List[TmsNptRow]:
             i = cmap.get(k)
             return row[i] if (i is not None and i < len(row)) else None
 
-        for row in raw_rows[hdr_idx + 1:]:
+        for row in raw_rows[data_start_idx:]:
             mst_nnt = clean_mst(_g(row, "mst_nnt"))
             mst_npt = clean_mst(_g(row, "mst_npt"))
             ten_npt = _clean_text(_g(row, "ten_npt"))
@@ -396,7 +469,14 @@ def _resolve_tms_intervals(
     ]
 
     start_ym = ordered[0][0]
-    end_ym = ordered[-1][1]
+    closed_ends = [t for _, t in ordered if t is not None]
+    if not closed_ends:
+        end_ym: Optional[Tuple[int, int]] = None
+    else:
+        max_closed = max(closed_ends, key=ym_idx)
+        # Chỉ coi là còn hiệu lực mở (None) nếu có lần đăng ký mới bắt đầu SAU mốc kết thúc max_closed (VD: ĐK 01/2023..01/2024 rồi ĐK lại 01/2025..trống)
+        has_reopen_after = any(t is None and ym_idx(f) > ym_idx(max_closed) for f, t in ordered)
+        end_ym = None if has_reopen_after else max_closed
     return latest_meta, [(start_ym, end_ym)]
 
 
@@ -492,9 +572,18 @@ def audit_dependents(
     decl_entries_by_key: Dict[str, List[Tuple[int, str, Optional[Tuple[int, int]], Optional[Tuple[int, int]]]]] = {}
     row_keys: List[List[str]] = []
 
+    # Suy luận năm tính thuế mặc định nếu người gọi không truyền tax_year
+    inferred_yr: Optional[int] = tax_year
+    if inferred_yr is None:
+        for r_chk in rows_053:
+            y_cand = parse_ym(r_chk.tu_thang) or parse_ym(r_chk.den_thang)
+            if y_cand:
+                inferred_yr = y_cand[0]
+                break
+
     for idx, r in enumerate(rows_053):
-        ym_f = parse_ym(r.tu_thang)
-        ym_t = parse_ym(r.den_thang)
+        eff_y0 = inferred_yr or datetime.date.today().year
+        ym_f, ym_t, _ = resolve_053_interval_in_year(r.tu_thang, r.den_thang, eff_y0)
         dob = parse_date_flexible(r.ngay_sinh)
         keys: List[str] = []
         if r.mst_npt:
@@ -511,10 +600,10 @@ def audit_dependents(
     per_nnt: Dict[str, List[int]] = {}
 
     for idx, r in enumerate(rows_053):
-        ym_f = parse_ym(r.tu_thang)
-        ym_t = parse_ym(r.den_thang)
-        decl_m = (ym_idx(ym_t) - ym_idx(ym_f) + 1) if (ym_f and ym_t and ym_idx(ym_t) >= ym_idx(ym_f)) else 0
-        eff_year = tax_year or (ym_f[0] if ym_f else (ym_t[0] if ym_t else datetime.date.today().year))
+        raw_f0 = parse_ym(r.tu_thang)
+        raw_t0 = parse_ym(r.den_thang)
+        eff_year = tax_year or inferred_yr or (raw_f0[0] if raw_f0 else (raw_t0[0] if raw_t0 else datetime.date.today().year))
+        ym_f, ym_t, decl_m = resolve_053_interval_in_year(r.tu_thang, r.den_thang, eff_year)
 
         # 1. KIỂM TRA ĐỘ TUỔI NPT
         dob = parse_date_flexible(r.ngay_sinh)

@@ -720,23 +720,26 @@ def add_quick_test_formulas_051_052(
             data_rows_1.append(r)
             uq_expr = f'OR(UPPER(TRIM(F{r}))="[X]",UPPER(TRIM(F{r}))="X",UPPER(TRIM(F{r}))="TRUE",F{r}=1)'
 
-            # X: Giảm trừ NPT loại trừ từ sheet '05-3' (cột U = [DC10], tự động bắt cả trường hợp 05-3 trống MST NNT hoặc khai NPT trên 05-1 mà không kê trên 05-3)
+            # Đọc giá trị gốc của Số NPT (L) và TNTT (Q) để công thức Excel tự động nhảy tức thì khi cán bộ thuế sửa bất kỳ ô nào (Số NPT, TNCT, TNTT, hay 05-3)!
+            try:
+                orig_l_num = int(round(float(str(ws1.cell(r, 12).value or 0).replace(",", "").strip() or 0)))
+            except (ValueError, TypeError):
+                orig_l_num = 0
+            try:
+                orig_q_num = int(round(float(str(ws1.cell(r, 17).value or 0).replace(",", "").strip() or 0)))
+            except (ValueError, TypeError):
+                orig_q_num = 0
+
+            # X: Giảm trừ NPT loại trừ liên kết công thức động 100% từ cột U sheet '05-3'
+            # (Khi DN giải trình được NPT -> sửa Số tháng hợp lệ S trên 05-3 hoặc sửa X trên 05-1 -> toàn bộ thuế nhảy lại tức thì!)
             if last_053 >= 4:
-                sum_u_expr = (
-                    f'IF(TRIM(C{r})<>"",'
-                    f"SUMIF('05-3'!$C$4:$C${last_053},C{r},'05-3'!$U$4:$U${last_053})"
-                    f"+SUMIFS('05-3'!$U$4:$U${last_053},'05-3'!$C$4:$C${last_053},\"\",'05-3'!$B$4:$B${last_053},B{r}),"
-                    f"SUMIF('05-3'!$B$4:$B${last_053},B{r},'05-3'!$U$4:$U${last_053}))"
-                )
                 if has_full_053_reconcile:
-                    sum_s_expr = (
-                        f'IF(TRIM(C{r})<>"",'
-                        f"SUMIF('05-3'!$C$4:$C${last_053},C{r},'05-3'!$S$4:$S${last_053})"
-                        f"+SUMIFS('05-3'!$S$4:$S${last_053},'05-3'!$C$4:$C${last_053},\"\",'05-3'!$B$4:$B${last_053},B{r}),"
-                        f"SUMIF('05-3'!$B$4:$B${last_053},B{r},'05-3'!$S$4:$S${last_053}))"
+                    npt_excl_formula: Any = (
+                        f'=IF(TRIM(C{r})<>"",'
+                        f"SUMIF('05-3'!$C$4:$C${last_053},C{r},'05-3'!$U$4:$U${last_053})"
+                        f"+SUMIFS('05-3'!$U$4:$U${last_053},'05-3'!$C$4:$C${last_053},\"\",'05-3'!$B$4:$B${last_053},B{r}),"
+                        f"SUMIF('05-3'!$B$4:$B${last_053},B{r},'05-3'!$U$4:$U${last_053}))"
                     )
-                    claimed_npt_expr = f"IF(M{r}>0,MAX(0,M{r}-{self_yr}),L{r}*12*{dep_mo})"
-                    npt_excl_formula: Any = f"=MAX({sum_u_expr},MAX(0,{claimed_npt_expr}-({sum_s_expr})*{dep_mo}))"
                 else:
                     npt_excl_formula = (
                         f'=IF(TRIM(C{r})<>"",'
@@ -744,15 +747,22 @@ def add_quick_test_formulas_051_052(
                         f"SUMIF('05-3'!$B$4:$B${last_053},B{r},'05-3'!$U$4:$U${last_053}))"
                     )
             elif has_full_053_reconcile and has_tms_sheet:
-                # Bảng kê 05-3 trống hoàn toàn (0 dòng) nhưng đã nạp TMS đối chiếu -> mọi khoản giảm trừ NPT kê trên 05-1 đều không có MST NPT để đối chiếu -> loại trừ!
                 npt_excl_formula = f"=IF(M{r}>0,MAX(0,M{r}-{self_yr}),L{r}*12*{dep_mo})"
             else:
                 npt_excl_formula = 0
             ws1.cell(r, 24, npt_excl_formula).number_format = NUM
 
-            # Y: TN tính thuế kiểm tra sau khi đã loại trừ NPT (nếu K.UQ trên HTKK khóa M=0 thì lấy mức GTGC chuẩn trừ X)
-            gtgc_valid_expr = f"IF(M{r}>0,MAX(0,M{r}-X{r}),IF({uq_expr},0,MAX(0,{self_yr}+L{r}*12*{dep_mo}-X{r})))"
-            ws1.cell(r, 25, f"=MAX(0,H{r}-J{r}-K{r}-{gtgc_valid_expr}-N{r}-O{r}-P{r})").number_format = NUM
+            # Y: TN tính thuế kiểm tra (100% công thức động: sửa Số NPT L, sửa TNCT H, sửa GTGC M, sửa TNTT Q hay sửa 05-3 đều nhảy chuẩn xác!)
+            gtgc_valid_expr = (
+                f"IF(M{r}>0,MAX(0,M{r}-X{r}+(L{r}-{orig_l_num})*12*{dep_mo}),"
+                f"IF({uq_expr},MAX(0,(L{r}-{orig_l_num})*12*{dep_mo}),MAX(0,{self_yr}+L{r}*12*{dep_mo}-X{r})))"
+            )
+            tntt_from_h_expr = f"MAX(0,H{r}-J{r}-K{r}-{gtgc_valid_expr}-N{r}-O{r}-P{r})"
+            ws1.cell(
+                r,
+                25,
+                f"=IF(ABS(Q{r}-{orig_q_num})>1,MAX(0,Q{r}),{tntt_from_h_expr})",
+            ).number_format = NUM
 
             # Z: Số kê khai (Ủy quyền lấy cột T Tổng thuế phải nộp; Không ủy quyền lấy cột R Số thuế đã khấu trừ)
             ws1.cell(r, 26, f"=IF({uq_expr},T{r},R{r})").number_format = NUM

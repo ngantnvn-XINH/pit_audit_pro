@@ -635,7 +635,7 @@ class TestPitAuditPro(unittest.TestCase):
         self.assertEqual(cnt["rows_052"], 1)
         # 05-1: X4 (SUMIF loại trừ NPT từ 05-3), Y4 (TNTT sau loại trừ NPT), Z4 (Số kê khai: UQ->T, K.UQ->R), AA4 (Số kiểm tra 7 bậc), AB4 (Số thuế tính thiếu)
         self.assertIn("SUMIF('05-3'!$C$4:$C$4", str(ws1["X4"].value))
-        self.assertIn("MAX(0,M4-X4)", str(ws1["Y4"].value))
+        self.assertIn("MAX(0,M4-X4+(L4-1)", str(ws1["Y4"].value))
         self.assertIn(",T4,R4)", str(ws1["Z4"].value))
         self.assertIn(",T5,R5)", str(ws1["Z5"].value))
         self.assertIn("60000000", str(ws1["AA4"].value))
@@ -1180,6 +1180,113 @@ class TestPitAuditPro(unittest.TestCase):
             self.assertIn("Bảng TMS năm 2016 không có số tiền", str(wb_re["05-1"]["AF4"].value))
             self.assertIn("108000000", str(wb_re["05-1"]["AC4"].value))
             self.assertIn("LOẠI TRỪ GTGC NPT", str(wb_re["05-1"]["AC4"].value))
+
+    def test_v20_053_partial_year_blank_end_reversed_tms_03_2016_03_2013_and_interactive_formulas(self) -> None:
+        """
+        Khóa cứng nghiệp vụ tính số tháng trên 05-3 & TMS đảo ngược & công thức động giải trình:
+        1. Trên 05-3 năm 2016 (TT156 maTKhai=395, có ct15/ct16 là Quyển số/Số GKS, ct22 Đến tháng để trống):
+           - Không được nhặt nhầm ct16 (Số GKS) sang cột Đến tháng!
+           - Đăng ký từ 02/2016 (Đến tháng trống) -> tính trong năm 2016 là 11 tháng (02/2016..12/2016).
+           - Đăng ký từ 01/2016 (Đến tháng trống) -> tính trong năm 2016 là 12 tháng (01/2016..12/2016).
+        2. Trên TMS bị ngược '03/2016 | 03/2013' -> tự đảo lại thành 03/2013 đến 03/2016:
+           - So với 05-3 (02/2016..trống = 11 tháng): hợp lệ 2 tháng (T2..T3/2016), loại 9 tháng!
+           - So với 05-3 (01/2016..trống = 12 tháng): hợp lệ 3 tháng (T1..T3/2016), loại 9 tháng!
+        3. Trên 05-1 giữ 100% công thức Excel động tham chiếu trực tiếp cả H (TNCT), L (Số NPT), M (GTGC), Q (TNTT) và 05-3!U.
+        """
+        from pit_workflow import export_yearly_tncn_with_audit
+        from tax_parser import parse_tax_xml
+
+        xml_2016 = """<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu xmlns="http://kekhaithue.gdt.gov.vn/TKhaiThue">
+  <HSoKhaiThue>
+    <TTinChung><TTinTKhaiThue>
+      <TKhaiThue><maTKhai>395</maTKhai><tenTKhai>Tờ khai QTT TNCN</tenTKhai>
+        <KyKKhaiThue><kyKKhai>2016</kyKKhai><kyKKhaiTuNgay>01/01/2016</kyKKhaiTuNgay><kyKKhaiDenNgay>31/12/2016</kyKKhaiDenNgay></KyKKhaiThue>
+        <ngayLapTKhai>2017-03-25</ngayLapTKhai><soLan>0</soLan>
+      </TKhaiThue>
+      <NNT><mst>0100000001</mst><tenNNT>CTY KIEM TRA</tenNNT></NNT>
+    </TTinTKhaiThue></TTinChung>
+    <PLuc>
+      <PLuc_05_1_BK_QTT>
+        <BCaoCTietCNhan>
+          <CTietCNhan>
+            <ct07>Nguyễn Văn A</ct07><ct08>8000000001</ct08><ct09>012345678</ct09><ct10>1</ct10>
+            <ct11>240000000</ct11><ct14>2</ct14><ct15>190800000</ct15><ct19>49200000</ct19><ct20>2460000</ct20><ct22>2460000</ct22>
+          </CTietCNhan>
+        </BCaoCTietCNhan>
+      </PLuc_05_1_BK_QTT>
+      <PLuc_05_3_BK_QTT>
+        <BCaoCTietNPT>
+          <CTietNPT>
+            <ct07>Nguyễn Văn A</ct07><ct08>8000000001</ct08><ct09>Nguyễn Bé Một</ct09>
+            <ct10>01/05/2012</ct10><ct11>8900000001</ct11><ct15>01</ct15><ct16>125</ct16>
+            <ct14_ten>Con</ct14_ten><ct21>02/2016</ct21><ct22></ct22>
+          </CTietNPT>
+          <CTietNPT>
+            <ct07>Nguyễn Văn A</ct07><ct08>8000000001</ct08><ct09>Nguyễn Bé Hai</ct09>
+            <ct10>10/08/2011</ct10><ct11>8900000002</ct11><ct15>02</ct15><ct16>258</ct16>
+            <ct14_ten>Con</ct14_ten><ct21>01/2016</ct21><ct22></ct22>
+          </CTietNPT>
+        </BCaoCTietNPT>
+      </PLuc_05_3_BK_QTT>
+    </PLuc>
+  </HSoKhaiThue>
+</HSoThueDTu>"""
+
+        # TMS ghi ngược: Từ tháng = 03/2016, Đến tháng = 03/2013 -> phải tự đảo thành 03/2013..03/2016!
+        tms_csv = (
+            "19.11.2026 HIỂN THỊ DANH SÁCH ĐỘNG\n\nDanh sách kết quả\n"
+            "Ngày tạo,Ngày TĐ,MST NNT,Tên NNT,MST NPT,Tên NPT,Tên trạng thái NPT,Ngày sinh,CMND,Quan hệ,Tháng,Tháng,Mẫu BK/TK,Mã trạng t\n"
+            "15.03.2016,15.03.2016,8000000001,Nguyễn Văn A,8900000001,Nguyễn Bé Một,NNT đang hoạt động,01.05.2012,,Con,03/2016,03/2013,16-TH,00\n"
+            "15.03.2016,15.03.2016,8000000001,Nguyễn Văn A,8900000002,Nguyễn Bé Hai,NNT đang hoạt động,10.08.2011,,Con,03/2016,03/2013,16-TH,00\n"
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            xml_p = os.path.join(tmpdir, "05qtt_2016.xml")
+            tms_p = os.path.join(tmpdir, "tms_npt.csv")
+            out_dir = os.path.join(tmpdir, "out")
+            with open(xml_p, "w", encoding="utf-8") as f:
+                f.write(xml_2016)
+            with open(tms_p, "w", encoding="utf-8") as f:
+                f.write(tms_csv)
+
+            decl = parse_tax_xml(xml_p)
+            created, stats = export_yearly_tncn_with_audit([decl], out_dir, tms_npt_paths=[tms_p])
+            wb = openpyxl.load_workbook(created[0], data_only=False)
+            ws3 = wb["05-3"]
+            ws1 = wb["05-1"]
+
+            # Cột K (Đến tháng gốc trên 05-3) phải để trống đúng XML, KHÔNG bị nhặt nhầm Số GKS 125/258!
+            self.assertIn(ws3["K4"].value, ("", None))
+            self.assertIn(ws3["K5"].value, ("", None))
+
+            # Dòng 4: ĐK từ 02/2016..trống -> L4 = 11 tháng; TMS 03/2013..03/2016 -> S4 = 2 tháng, loại 9 tháng!
+            self.assertEqual(ws3["L4"].value, 11)
+            self.assertEqual(ws3["P4"].value, "03/2013")
+            self.assertEqual(ws3["Q4"].value, "03/2016")
+            self.assertEqual(ws3["S4"].value, 2)
+            self.assertEqual(ws3["T4"].value, "=MAX(0,L4-S4)")
+
+            # Dòng 5: ĐK từ 01/2016..trống -> L5 = 12 tháng; TMS 03/2013..03/2016 -> S5 = 3 tháng, loại 9 tháng!
+            self.assertEqual(ws3["L5"].value, 12)
+            self.assertEqual(ws3["P5"].value, "03/2013")
+            self.assertEqual(ws3["Q5"].value, "03/2016")
+            self.assertEqual(ws3["S5"].value, 3)
+            self.assertEqual(ws3["T5"].value, "=MAX(0,L5-S5)")
+
+            # Tổng số tháng loại trừ = 9 + 9 = 18 tháng (18 * 3.6tr = 64.8tr)
+            self.assertEqual(stats[2016]["total_diff_months"], 18)
+            self.assertEqual(stats[2016]["total_disallowed_amount"], 64_800_000)
+
+            # Trên 05-1 giữ 100% công thức động: X4 (SUMIF từ 05-3!U), Y4 (tham chiếu H4, L4, M4, Q4, X4), AA4 (biểu lũy tiến trên Y4), AB4 (=MAX(0,AA4-Z4))
+            self.assertTrue(str(ws1["X4"].value).startswith("="))
+            self.assertIn("SUMIF('05-3'!$C$4:$C$5", str(ws1["X4"].value))
+            y4_f = str(ws1["Y4"].value)
+            self.assertTrue(y4_f.startswith("="))
+            for col_ref in ("H4", "L4", "M4", "Q4", "X4"):
+                self.assertIn(col_ref, y4_f)
+            self.assertTrue(str(ws1["AA4"].value).startswith("="))
+            self.assertEqual(ws1["AB4"].value, "=MAX(0,AA4-Z4)")
 
 
 if __name__ == "__main__":

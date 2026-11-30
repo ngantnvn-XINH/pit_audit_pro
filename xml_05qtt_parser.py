@@ -293,6 +293,14 @@ def parse_05qtt_xml(xml_path: str) -> PitDeclarationData:
                     if not ten_npt and not mst_nnt:
                         continue
                     idx += 1
+                    has_156_months = bool(_child_text(item, ["ct21", "ct22", "ct17", "ct18"]))
+                    use_156_053 = is_tt156 or has_156_months
+                    so_gt_val = _clean_id(_child_text(item, ["ct13", "soGiayTo"]))
+                    if use_156_053 and not so_gt_val:
+                        q_so = _child_text(item, ["ct15"])
+                        s_gks = _child_text(item, ["ct16"])
+                        if q_so or s_gks:
+                            so_gt_val = _clean_id(f"QS:{q_so}-SO:{s_gks}")
                     data.rows_053.append(
                         Row053(
                             stt=idx,
@@ -301,11 +309,11 @@ def parse_05qtt_xml(xml_path: str) -> PitDeclarationData:
                             ho_ten_npt=ten_npt,
                             ngay_sinh=_child_text(item, ["ct10", "ngaySinh"]),
                             mst_npt=clean_mst(_child_text(item, ["ct11", "mstNPT"])),
-                            loai_gt=_child_text(item, ["ct12", "loaiGiayTo"]),
-                            so_gt=_clean_id(_child_text(item, ["ct13", "soGiayTo"])),
-                            quan_he=_child_text(item, ["ct14", "quanHe"]),
-                            tu_thang=_child_text(item, ["ct15", "tuThang"]),
-                            den_thang=_child_text(item, ["ct16", "denThang"]),
+                            loai_gt=_child_text(item, ["ct12_ten", "ct12", "loaiGiayTo"]),
+                            so_gt=so_gt_val,
+                            quan_he=_child_text(item, ["ct14_ten", "ct14", "quanHe"]),
+                            tu_thang=_child_text(item, ["ct21", "tuThang"] if use_156_053 else ["ct15", "tuThang"]),
+                            den_thang=_child_text(item, ["ct22", "denThang"] if use_156_053 else ["ct16", "denThang"]),
                         )
                     )
 
