@@ -538,21 +538,49 @@ def _append_payroll_reconcile_sheet(wb: openpyxl.Workbook, yr: int, ls: LedgerAu
         ws.column_dimensions[get_column_letter(ci)].width = w
 
 
+def _find_053_reconciled_last_row(wb: openpyxl.Workbook) -> int:
+    """Tìm dòng dữ liệu cuối cùng của sheet '05-3' nếu đã chạy đối chiếu NPT (có cột [DC10] Tiền giảm trừ loại trừ ở cột U)."""
+    if "05-3" not in wb.sheetnames:
+        return 0
+    ws3 = wb["05-3"]
+    if _clean_text(ws3.cell(3, 21).value) != "[DC10]":
+        return 0
+    last_r = 0
+    for r in range(4, ws3.max_row + 1):
+        ten_nnt = _clean_text(ws3.cell(r, 2).value)
+        ten_npt = _clean_text(ws3.cell(r, 4).value)
+        if "TỔNG CỘNG" in (_clean_text(ws3.cell(r, 1).value) + " " + ten_nnt).upper():
+            continue
+        if ten_nnt or ten_npt or _clean_text(ws3.cell(r, 3).value):
+            last_r = r
+    return last_r
+
+
 def add_quick_test_formulas_051_052(
     wb: openpyxl.Workbook,
     tax_year: Optional[int] = None,
 ) -> Dict[str, int]:
     """
-    Gắn trực tiếp khối công thức TEST NHANH cảnh báo rủi ro khấu trừ / tính sai thuế TNCN
-    ở bên phải các cột gốc của sheet '05-1' (cột X..AD) và '05-2' (cột M..Q).
+    Gắn trực tiếp khối công thức ĐỐI CHIẾU SỐ KÊ KHAI • SỐ KIỂM TRA (SAU LOẠI TRỪ NPT) • SỐ THUẾ TÍNH THIẾU
+    ở bên phải các cột gốc của sheet '05-1' (cột X..AD) và '05-2' (cột M..Q):
     - Giữ nguyên bản 100% toàn bộ các cột gốc của bảng kê (A..W trên 05-1; A..L trên 05-2).
-    - Tự động áp dụng đúng mức giảm trừ gia cảnh & biểu lũy tiến theo năm (7 bậc <=2025; 5 bậc >=2026).
+    - Trên 05-1:
+      * Cột X [KT1]: Giảm trừ NPT loại trừ (SUMIF trực tiếp cột U từ sheet '05-3').
+      * Cột Y [KT2]: TN tính thuế kiểm tra (sau khi đã loại trừ NPT).
+      * Cột Z [KT3]: Số kê khai (Ủy quyền lấy cột T Số thuế phải nộp; Không ủy quyền lấy cột R Số thuế đã khấu trừ).
+      * Cột AA [KT4]: Số kiểm tra (Thuế TNCN tính lại theo biểu 7 bậc <=2025 / 5 bậc >=2026 sau loại trừ NPT).
+      * Cột AB [KT5]: Số thuế tính thiếu (=MAX(0, Số kiểm tra - Số kê khai)).
+    - Trên 05-2:
+      * Cột N [KT2]: Số kê khai (= cột K Số thuế đã khấu trừ).
+      * Cột O [KT3]: Số kiểm tra (Thuế phải khấu trừ 10% / 20%).
+      * Cột P [KT4]: Số thuế tính thiếu (=MAX(0, Số kiểm tra - Số kê khai)).
     """
     yr = tax_year or 2024
     policy = get_policy_for_year(yr)
     self_yr = policy.self_deduction_annual
     dep_mo = policy.dependent_deduction_monthly
     bracket_lbl = "5 bậc" if yr >= 2026 else "7 bậc"
+    last_053 = _find_053_reconciled_last_row(wb)
 
     f_hdr = Font(name="Calibri", size=9, bold=True, color="FFFFFF")
     f_code = Font(name="Calibri", size=9, italic=True, color="1F4E78")
@@ -561,6 +589,7 @@ def add_quick_test_formulas_051_052(
     fill_hdr = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
     fill_code = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
     fill_tot = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+    fill_short = PatternFill(start_color="FFF2CC", end_color="FFF2CC", fill_type="solid")
     thin = Side(style="thin", color="000000")
     b_thin = Border(left=thin, right=thin, top=thin, bottom=thin)
     al_c = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -570,12 +599,12 @@ def add_quick_test_formulas_051_052(
 
     counts = {"rows_051": 0, "rows_052": 0}
 
-    # ===== 1. SHEET '05-1' (Cột gốc A..W; thêm Test nhanh X..AD = cột 24..30) =====
+    # ===== 1. SHEET '05-1' (Cột gốc A..W; thêm Đối chiếu kiểm tra X..AD = cột 24..30) =====
     if "05-1" in wb.sheetnames:
         ws1 = wb["05-1"]
         if "X1:AD1" not in [str(m) for m in ws1.merged_cells.ranges]:
             ws1.merge_cells("X1:AD1")
-        ws1["X1"] = f"TEST NHANH RỦI RO TÍNH THUẾ & KHẤU TRỪ (05-1 — NĂM {yr}: {bracket_lbl}, GTBT {self_yr:,.0f})"
+        ws1["X1"] = f"ĐỐI CHIẾU SỐ KÊ KHAI • SỐ KIỂM TRA (SAU LOẠI TRỪ NPT) • SỐ THUẾ TÍNH THIẾU (05-1 — NĂM {yr}: {bracket_lbl}, GTBT {self_yr:,.0f})"
         for cc in range(24, 31):
             c1 = ws1.cell(1, cc)
             c1.font = f_hdr
@@ -584,13 +613,13 @@ def add_quick_test_formulas_051_052(
             c1.border = b_thin
 
         defs_051 = [
-            (24, "TN tính thuế\n(Test nhanh)", "[T1]", 16),
-            (25, "Chênh lệch TNTT\n(Test - Khai)", "[T2]", 15),
-            (26, f"Thuế TNCN phải nộp\n(Test {bracket_lbl})", "[T3]", 16),
-            (27, "Chênh lệch Thuế\n(Test - Khai/KT)", "[T4]", 16),
-            (28, "Thuế khấu trừ thiếu\n(=MAX(0, Test-R))", "[T5]", 16),
-            (29, "Kiểm tra GTGC\n(M vs Bản thân+NPT)", "[T6]", 18),
-            (30, "Cảnh báo rủi ro\n(05-1)", "[T7]", 34),
+            (24, "Giảm trừ NPT loại trừ\n(từ 05-3)", "[KT1]", 17),
+            (25, "TN tính thuế KT\n(sau loại trừ NPT)", "[KT2]", 17),
+            (26, "Số kê khai\n(UQ: T | K.UQ: R)", "[KT3]", 16),
+            (27, f"Số kiểm tra\n(Tính lại {bracket_lbl})", "[KT4]", 16),
+            (28, "Số thuế tính thiếu\n(=MAX(0, KT - KK))", "[KT5]", 17),
+            (29, "Kiểm tra GTGC\n(M vs Bản thân+NPT)", "[KT6]", 18),
+            (30, "Cảnh báo rủi ro\n(05-1)", "[KT7]", 36),
         ]
         for cc, title, code, w in defs_051:
             c2 = ws1.cell(2, cc, title)
@@ -617,31 +646,56 @@ def add_quick_test_formulas_051_052(
                 continue
             data_rows_1.append(r)
             uq_expr = f'OR(UPPER(TRIM(F{r}))="[X]",UPPER(TRIM(F{r}))="X",UPPER(TRIM(F{r}))="TRUE",F{r}=1)'
-            ws1.cell(r, 24, f"=MAX(0,H{r}-J{r}-K{r}-M{r}-N{r}-O{r}-P{r})").number_format = NUM
-            ws1.cell(r, 25, f"=X{r}-Q{r}").number_format = NUM
-            ws1.cell(r, 26, excel_formula_progressive_pit_annual(f"X{r}", year=yr)).number_format = NUM
-            ws1.cell(r, 27, f"=IF({uq_expr},Z{r}-T{r},Z{r}-R{r})").number_format = NUM
-            ws1.cell(r, 28, f"=MAX(0,Z{r}-R{r})").number_format = NUM
+
+            # X: Giảm trừ NPT loại trừ từ sheet '05-3' (cột U = [DC10])
+            if last_053 >= 4:
+                npt_excl_formula: Any = (
+                    f'=IF(TRIM(C{r})<>"",'
+                    f"SUMIF('05-3'!$C$4:$C${last_053},C{r},'05-3'!$U$4:$U${last_053}),"
+                    f"SUMIF('05-3'!$B$4:$B${last_053},B{r},'05-3'!$U$4:$U${last_053}))"
+                )
+            else:
+                npt_excl_formula = 0
+            ws1.cell(r, 24, npt_excl_formula).number_format = NUM
+
+            # Y: TN tính thuế kiểm tra sau khi đã loại trừ NPT (nếu K.UQ trên HTKK khóa M=0 thì lấy mức GTGC chuẩn trừ X)
+            gtgc_valid_expr = f"IF(M{r}>0,MAX(0,M{r}-X{r}),IF({uq_expr},0,MAX(0,{self_yr}+L{r}*12*{dep_mo}-X{r})))"
+            ws1.cell(r, 25, f"=MAX(0,H{r}-J{r}-K{r}-{gtgc_valid_expr}-N{r}-O{r}-P{r})").number_format = NUM
+
+            # Z: Số kê khai (Ủy quyền lấy cột T Tổng thuế phải nộp; Không ủy quyền lấy cột R Số thuế đã khấu trừ)
+            ws1.cell(r, 26, f"=IF({uq_expr},T{r},R{r})").number_format = NUM
+
+            # AA: Số kiểm tra (Thuế TNCN tính lại sau khi đã loại trừ NPT)
+            ws1.cell(r, 27, excel_formula_progressive_pit_annual(f"Y{r}", year=yr)).number_format = NUM
+
+            # AB: Số thuế tính thiếu (=MAX(0, Số kiểm tra - Số kê khai))
+            ws1.cell(r, 28, f"=MAX(0,AA{r}-Z{r})").number_format = NUM
+
+            # AC: Kiểm tra GTGC kê khai
             ws1.cell(
                 r,
                 29,
                 f'=IF(M{r}>({self_yr}+L{r}*12*{dep_mo})+1000,"VƯỢT MỨC GTGC",'
                 f'IF(AND({uq_expr},M{r}<{self_yr}),"THIẾU GT BẢN THÂN","Hợp lệ"))',
             )
+            # AD: Cảnh báo rủi ro tổng hợp
             ws1.cell(
                 r,
                 30,
-                f'=IF(ABS(Y{r})>1000,"SAI TN TÍNH THUẾ",'
-                f'IF(AND({uq_expr},ABS(Z{r}-T{r})>1000),"TÍNH SAI THUẾ (ỦY QUYỀN QT)",'
+                f'=IF(AND(X{r}>0,AB{r}>1000),"TRUY THU DO LOẠI TRỪ NPT",'
+                f'IF(AND({uq_expr},ABS(AA{r}-Z{r})>1000),"TÍNH SAI THUẾ (ỦY QUYỀN QT)",'
                 f'IF(AC{r}<>"Hợp lệ",AC{r},'
-                f'IF(AND(H{r}>{self_yr},R{r}=0,Z{r}>0),"RỦI RO: TN CAO CHƯA KHẤU TRỪ",'
-                f'IF(Z{r}-R{r}>1000,"RỦI RO: KHẤU TRỪ THIẾU (KT KỲ LV)","Hợp lệ")))))',
+                f'IF(AND(H{r}>{self_yr},R{r}=0,AA{r}>0),"RỦI RO: TN CAO CHƯA KHẤU TRỪ",'
+                f'IF(AB{r}>1000,"KHẤU TRỪ / TÍNH THIẾU THUẾ",'
+                f'IF(X{r}>0,"Có loại trừ NPT (chưa phát sinh thuế thiếu)","Hợp lệ"))))))',
             )
             for cc in range(24, 31):
                 c = ws1.cell(r, cc)
-                c.font = f_bold if cc == 30 else f_reg
+                c.font = f_bold if cc in (28, 30) else f_reg
                 c.border = b_thin
                 c.alignment = al_r if cc <= 28 else (al_c if cc == 29 else al_l)
+                if cc == 28:
+                    c.fill = fill_short
 
         counts["rows_051"] = len(data_rows_1)
         if tot_row_1 and data_rows_1:
@@ -662,12 +716,12 @@ def add_quick_test_formulas_051_052(
             ws1.cell(tot_row_1, 29).fill = fill_tot
             ws1.cell(tot_row_1, 29).border = b_thin
 
-    # ===== 2. SHEET '05-2' (Cột gốc A..L; thêm Test nhanh M..Q = cột 13..17) =====
+    # ===== 2. SHEET '05-2' (Cột gốc A..L; thêm Đối chiếu kiểm tra M..Q = cột 13..17) =====
     if "05-2" in wb.sheetnames:
         ws2 = wb["05-2"]
         if "M1:Q1" not in [str(m) for m in ws2.merged_cells.ranges]:
             ws2.merge_cells("M1:Q1")
-        ws2["M1"] = f"TEST NHANH RỦI RO KHẤU TRỪ 10% / 20% (05-2 — NĂM {yr})"
+        ws2["M1"] = f"ĐỐI CHIẾU SỐ KÊ KHAI • SỐ KIỂM TRA • SỐ THUẾ TÍNH THIẾU (05-2 — NĂM {yr})"
         for cc in range(13, 18):
             c1 = ws2.cell(1, cc)
             c1.font = f_hdr
@@ -676,11 +730,11 @@ def add_quick_test_formulas_051_052(
             c1.border = b_thin
 
         defs_052 = [
-            (13, "Thuế suất chuẩn\n(10% / 20%)", "[T1]", 14),
-            (14, "Thuế phải KT\n(Test nhanh)", "[T2]", 16),
-            (15, "Thuế KT thiếu\n(=MAX(0,Test-K))", "[T3]", 16),
-            (16, "Tỷ lệ KT thực tế\n(K / G)", "[T4]", 14),
-            (17, "Cảnh báo rủi ro\n(05-2)", "[T5]", 42),
+            (13, "Thuế suất chuẩn\n(10% / 20%)", "[KT1]", 14),
+            (14, "Số kê khai\n(Thuế đã khấu trừ)", "[KT2]", 16),
+            (15, "Số kiểm tra\n(Thuế phải khấu trừ)", "[KT3]", 16),
+            (16, "Số thuế tính thiếu\n(=MAX(0, KT - KK))", "[KT4]", 17),
+            (17, "Cảnh báo rủi ro\n(05-2)", "[KT5]", 42),
         ]
         for cc, title, code, w in defs_052:
             c2 = ws2.cell(2, cc, title)
@@ -708,29 +762,36 @@ def add_quick_test_formulas_051_052(
                 continue
             data_rows_2.append(r)
             nr_expr = f'OR(UPPER(TRIM(F{r}))="[X]",UPPER(TRIM(F{r}))="X",UPPER(TRIM(F{r}))="TRUE",F{r}=1)'
+            # M: Thuế suất chuẩn (Không cư trú 20%; Cư trú 10%)
             ws2.cell(r, 13, f"=IF({nr_expr},0.2,0.1)").number_format = "0%"
-            ws2.cell(r, 14, f"=ROUND(MAX(0,G{r}-I{r}-J{r})*M{r},0)").number_format = NUM
-            ws2.cell(r, 15, f"=MAX(0,N{r}-K{r})").number_format = NUM
-            ws2.cell(r, 16, f"=IF(G{r}>0,K{r}/G{r},0)").number_format = "0.0%"
+            # N: Số kê khai (lấy cột K Số thuế đã khấu trừ)
+            ws2.cell(r, 14, f"=K{r}").number_format = NUM
+            # O: Số kiểm tra (Thuế phải khấu trừ)
+            ws2.cell(r, 15, f"=ROUND(MAX(0,G{r}-I{r}-J{r})*M{r},0)").number_format = NUM
+            # P: Số thuế tính thiếu (=MAX(0, Số kiểm tra - Số kê khai))
+            ws2.cell(r, 16, f"=MAX(0,O{r}-N{r})").number_format = NUM
+            # Q: Cảnh báo rủi ro
             ws2.cell(
                 r,
                 17,
-                f'=IF(AND(M{r}=0.2,O{r}>1000),"RỦI RO CAO: KHÔNG CƯ TRÚ KT THIẾU 20%",'
-                f'IF(AND(M{r}=0.1,TRIM(C{r})="",G{r}>=2000000,O{r}>1000),"RỦI RO CAO: CHƯA CÓ MST KHÔNG ĐỦ ĐK CAM KẾT 08 (PHẢI KT 10%)",'
-                f'IF(AND(M{r}=0.1,G{r}>{self_yr},O{r}>1000),"RỦI RO CAO: TN VƯỢT NGƯỠNG GTBT - KHÔNG ĐƯỢC CAM KẾT 08",'
-                f'IF(AND(M{r}=0.1,G{r}>=2000000,O{r}>1000),"CẦN KT CAM KẾT 08/CK-TNCN (KHẤU TRỪ THIẾU 10%)",'
-                f'IF(K{r}-N{r}>1000,"LƯU Ý: KHẤU TRỪ VƯỢT MỨC","Hợp lệ")))))',
+                f'=IF(AND(M{r}=0.2,P{r}>1000),"RỦI RO CAO: KHÔNG CƯ TRÚ KT THIẾU 20%",'
+                f'IF(AND(M{r}=0.1,TRIM(C{r})="",G{r}>=2000000,P{r}>1000),"RỦI RO CAO: CHƯA CÓ MST KHÔNG ĐỦ ĐK CAM KẾT 08 (PHẢI KT 10%)",'
+                f'IF(AND(M{r}=0.1,G{r}>{self_yr},P{r}>1000),"RỦI RO CAO: TN VƯỢT NGƯỠNG GTBT - KHÔNG ĐƯỢC CAM KẾT 08",'
+                f'IF(AND(M{r}=0.1,G{r}>=2000000,P{r}>1000),"CẦN KT CAM KẾT 08/CK-TNCN (KHẤU TRỪ THIẾU 10%)",'
+                f'IF(N{r}-O{r}>1000,"LƯU Ý: KHẤU TRỪ VƯỢT MỨC","Hợp lệ")))))',
             )
             for cc in range(13, 18):
                 c = ws2.cell(r, cc)
-                c.font = f_bold if cc == 17 else f_reg
+                c.font = f_bold if cc in (16, 17) else f_reg
                 c.border = b_thin
-                c.alignment = al_c if cc in (13, 16) else (al_r if cc in (14, 15) else al_l)
+                c.alignment = al_c if cc == 13 else (al_r if cc in (14, 15, 16) else al_l)
+                if cc == 16:
+                    c.fill = fill_short
 
         counts["rows_052"] = len(data_rows_2)
         if tot_row_2 and data_rows_2:
             r_first, r_last = data_rows_2[0], data_rows_2[-1]
-            for cc in (14, 15):
+            for cc in (14, 15, 16):
                 col_l = get_column_letter(cc)
                 c = ws2.cell(tot_row_2, cc, f"=SUM({col_l}{r_first}:{col_l}{r_last})")
                 c.number_format = NUM
@@ -743,9 +804,8 @@ def add_quick_test_formulas_051_052(
             c_cnt.fill = fill_tot
             c_cnt.alignment = al_c
             c_cnt.border = b_thin
-            for cc in (13, 16):
-                ws2.cell(tot_row_2, cc).fill = fill_tot
-                ws2.cell(tot_row_2, cc).border = b_thin
+            ws2.cell(tot_row_2, 13).fill = fill_tot
+            ws2.cell(tot_row_2, 13).border = b_thin
 
     return counts
 
@@ -1120,6 +1180,12 @@ def apply_extra_tms_checks(
             elif npt_income_records:
                 c_inc.fill = fill_ok
 
+            # Nếu NPT vi phạm Hộ kinh doanh hoặc Thu nhập vượt ngưỡng -> loại trừ toàn bộ số tháng giảm trừ (L) trên 05-3
+            if (is_hkd_err or is_inc_err) and _clean_text(ws3.cell(3, 20).value) == "[DC9]":
+                ws3.cell(r, 20, f"=L{r}")
+                ws3.cell(r, 20).fill = fill_err
+                ws3.cell(r, 21).fill = fill_err
+
     return summary
 
 
@@ -1186,9 +1252,8 @@ def export_yearly_tncn_with_audit(
         # 1. Xuất đúng 4 sheet chuẩn mẫu tax_xml_to_excel: TK, 05-1, 05-2, 05-3
         write_single_year_tncn_file(out_path, d)
 
-        # 2. Mở lại để đối chiếu trực tiếp NPT trên sheet 05-3 + gắn công thức test nhanh 05-1/05-2 + 3 nguồn TMS mở rộng + quỹ lương
+        # 2. Mở lại để đối chiếu trực tiếp NPT trên sheet 05-3 TRƯỚC, sau đó mới gắn công thức Số kê khai / Số kiểm tra (sau loại trừ NPT) / Số thuế tính thiếu lên 05-1 & 05-2
         wb = openpyxl.load_workbook(out_path)
-        add_quick_test_formulas_051_052(wb, tax_year=d.year)
         if "05-3" in wb.sheetnames:
             stats_by_year[yr] = reconcile_053_inplace(wb, tms_rows, tax_year=d.year)
         else:
@@ -1205,6 +1270,8 @@ def export_yearly_tncn_with_audit(
                 multi_income_requested=bool(multi_income_paths),
             )
             stats_by_year[yr].update(extra_st)
+
+        add_quick_test_formulas_051_052(wb, tax_year=d.year)
 
         yr_ledger = ledgers_by_year.get(yr)
         yr_flagged: List[FlaggedCostEntry] = []
@@ -1233,8 +1300,7 @@ def reconcile_existing_tncn_excel(
     """Đối chiếu trực tiếp NPT trên sheet '05-3' + test nhanh 05-1/05-2 + 3 nguồn TMS mở rộng của file Excel QTT_TNCN_YYYY.xlsx đã xuất sẵn."""
     tms_rows = parse_tms_npt_file(tms_npt_path) if (tms_npt_path and os.path.isfile(tms_npt_path)) else []
     wb = openpyxl.load_workbook(excel_path)
-    add_quick_test_formulas_051_052(wb, tax_year=tax_year)
-    stats = reconcile_053_inplace(wb, tms_rows, tax_year=tax_year)
+    stats = reconcile_053_inplace(wb, tms_rows, tax_year=tax_year) if "05-3" in wb.sheetnames else {}
     multi_inc = parse_multi_income_files(multi_income_paths) if multi_income_paths else []
     npt_dir = parse_npt_directory_files(npt_dir_paths) if npt_dir_paths else []
     npt_inc = parse_npt_income_files(npt_income_paths) if npt_income_paths else []
@@ -1248,5 +1314,6 @@ def reconcile_existing_tncn_excel(
             multi_income_requested=bool(multi_income_paths),
         )
         stats.update(extra_st)
+    add_quick_test_formulas_051_052(wb, tax_year=tax_year)
     wb.save(excel_path)
     return stats

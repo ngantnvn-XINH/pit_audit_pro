@@ -584,12 +584,13 @@ class TestPitAuditPro(unittest.TestCase):
         self.assertEqual(res_c5_24[0].valid_months, 0)
 
     def test_quick_test_formulas_on_051_and_052(self) -> None:
-        """Kiểm thử gắn công thức test nhanh rủi ro khấu trừ / tính sai thuế TNCN trên 05-1 (X..AD) và 05-2 (M..Q)."""
+        """Kiểm thử gắn công thức Số kê khai • Số kiểm tra (sau loại trừ NPT) • Số thuế tính thiếu trên 05-1 (X..AD) và 05-2 (M..Q)."""
         from pit_workflow import add_quick_test_formulas_051_052
 
         wb = openpyxl.Workbook()
         ws1 = wb.active
         ws1.title = "05-1"
+        # Dòng 4: Cá nhân Ủy quyền -> Số kê khai lấy T4
         ws1.cell(4, 1, 1)
         ws1.cell(4, 2, "Nguyễn Văn A")
         ws1.cell(4, 3, "8000000001")
@@ -599,9 +600,26 @@ class TestPitAuditPro(unittest.TestCase):
         ws1.cell(4, 13, 184_800_000)  # GTGC (M)
         ws1.cell(4, 15, 20_000_000)   # BH (O)
         ws1.cell(4, 17, 45_200_000)   # TNTT (Q)
-        ws1.cell(4, 18, 2_260_000)    # Đã KT (R)
+        ws1.cell(4, 18, 2_000_000)    # Đã KT (R)
         ws1.cell(4, 20, 2_260_000)    # Phải nộp (T)
-        ws1.cell(5, 1, "TỔNG CỘNG")
+        # Dòng 5: Cá nhân Không ủy quyền -> Số kê khai lấy R5
+        ws1.cell(5, 1, 2)
+        ws1.cell(5, 2, "Lê Thị KUQ")
+        ws1.cell(5, 3, "8000000099")
+        ws1.cell(5, 6, "[]")
+        ws1.cell(5, 8, 220_000_000)
+        ws1.cell(5, 13, 132_000_000)
+        ws1.cell(5, 18, 3_500_000)    # Đã KT (R)
+        ws1.cell(5, 20, 0)            # Phải nộp (T = 0 vì không UQ)
+        ws1.cell(6, 1, "TỔNG CỘNG")
+
+        # Sheet 05-3 giả lập đã chạy đối chiếu (có cột U = [DC10] Tiền giảm trừ loại trừ)
+        ws3 = wb.create_sheet("05-3")
+        ws3.cell(3, 21, "[DC10]")
+        ws3.cell(4, 2, "Nguyễn Văn A")
+        ws3.cell(4, 3, "8000000001")
+        ws3.cell(4, 4, "Nguyễn Bé Con")
+        ws3.cell(4, 21, 26_400_000)   # Loại trừ 6 tháng NPT
 
         ws2 = wb.create_sheet("05-2")
         ws2.cell(4, 1, 1)
@@ -613,23 +631,26 @@ class TestPitAuditPro(unittest.TestCase):
         ws2.cell(5, 1, "TỔNG CỘNG")
 
         cnt = add_quick_test_formulas_051_052(wb, tax_year=2024)
-        self.assertEqual(cnt["rows_051"], 1)
+        self.assertEqual(cnt["rows_051"], 2)
         self.assertEqual(cnt["rows_052"], 1)
-        # 05-1: X4 (TNTT test), Z4 (7 bậc <=2025), AC4 (GTGC), AD4 (cảnh báo)
-        self.assertEqual(ws1["X4"].value, "=MAX(0,H4-J4-K4-M4-N4-O4-P4)")
-        self.assertIn("60000000", str(ws1["Z4"].value))
-        self.assertIn("132000000", str(ws1["AC4"].value))
-        self.assertIn("TÍNH SAI THUẾ", str(ws1["AD4"].value))
-        self.assertEqual(ws1["X5"].value, "=SUM(X4:X4)")
-        # 05-2: M4 (10%/20%), N4 (Thuế test), O4 (Thiếu), Q4 (Cảnh báo MST/Cam kết 08)
-        self.assertEqual(ws2["N4"].value, "=ROUND(MAX(0,G4-I4-J4)*M4,0)")
-        self.assertEqual(ws2["O4"].value, "=MAX(0,N4-K4)")
+        # 05-1: X4 (SUMIF loại trừ NPT từ 05-3), Y4 (TNTT sau loại trừ NPT), Z4 (Số kê khai: UQ->T, K.UQ->R), AA4 (Số kiểm tra 7 bậc), AB4 (Số thuế tính thiếu)
+        self.assertIn("SUMIF('05-3'!$C$4:$C$4", str(ws1["X4"].value))
+        self.assertIn("MAX(0,M4-X4)", str(ws1["Y4"].value))
+        self.assertIn(",T4,R4)", str(ws1["Z4"].value))
+        self.assertIn(",T5,R5)", str(ws1["Z5"].value))
+        self.assertIn("60000000", str(ws1["AA4"].value))
+        self.assertEqual(ws1["AB4"].value, "=MAX(0,AA4-Z4)")
+        self.assertEqual(ws1["AB6"].value, "=SUM(AB4:AB5)")
+        # 05-2: M4 (10%/20%), N4 (Số kê khai = K4), O4 (Số kiểm tra), P4 (Số thuế tính thiếu), Q4 (Cảnh báo)
+        self.assertEqual(ws2["N4"].value, "=K4")
+        self.assertEqual(ws2["O4"].value, "=ROUND(MAX(0,G4-I4-J4)*M4,0)")
+        self.assertEqual(ws2["P4"].value, "=MAX(0,O4-N4)")
         self.assertIn("CHƯA CÓ MST", str(ws2["Q4"].value))
-        self.assertEqual(ws2["O5"].value, "=SUM(O4:O4)")
+        self.assertEqual(ws2["P5"].value, "=SUM(P4:P4)")
 
         # Kiểm tra năm 2026 tự động chuyển sang biểu 5 bậc & GTBT 186tr
         add_quick_test_formulas_051_052(wb, tax_year=2026)
-        self.assertIn("120000000", str(ws1["Z4"].value))
+        self.assertIn("120000000", str(ws1["AA4"].value))
         self.assertIn("186000000", str(ws1["AC4"].value))
 
     def test_v14_extra_tms_folder_checks_multi_income_hkd_and_npt_income(self) -> None:
