@@ -25,12 +25,26 @@ from tax_parser import TaxDeclaration, parse_tax_xml
 APP_VERSION = "v1.4"
 
 
+def _fit_window_to_screen(root: tk.Tk, pref_w: int = 1080, pref_h: int = 690) -> None:
+    """Co giãn cửa sổ vừa vặn màn hình thực tế (tính cả Windows Scale 125%–150% & Taskbar) và căn giữa."""
+    root.update_idletasks()
+    sw = max(800, root.winfo_screenwidth())
+    sh = max(600, root.winfo_screenheight())
+    avail_w = max(760, sw - 40)
+    avail_h = max(500, sh - 84)
+    w = min(pref_w, int(sw * 0.88), avail_w)
+    h = min(pref_h, int(sh * 0.83), avail_h)
+    x = max(0, (sw - w) // 2)
+    y = max(0, (sh - h - 40) // 2)
+    root.geometry(f"{w}x{h}+{x}+{y}")
+    root.minsize(min(820, avail_w), min(480, avail_h))
+
+
 class PitAuditProApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title(f"PIT Audit Pro — Đối chiếu & Tính Thuế TNCN Chuyên sâu ({APP_VERSION})")
-        self.root.geometry("1180x850")
-        self.root.minsize(1020, 720)
+        _fit_window_to_screen(self.root, pref_w=1080, pref_h=690)
 
         self.declarations: List[TaxDeclaration] = []
         self.file_paths_set: set[str] = set()
@@ -54,17 +68,66 @@ class PitAuditProApp:
         style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"))
 
     def _build_ui(self) -> None:
-        top = ttk.Frame(self.root, padding=(12, 10, 12, 4))
-        top.pack(fill=tk.X)
+        top = ttk.Frame(self.root, padding=(10, 6, 10, 4))
+        top.pack(side=tk.TOP, fill=tk.X)
         ttk.Label(
             top,
             text=f"PIT AUDIT PRO — ĐỐI CHIẾU & TÍNH THUẾ TNCN CHUYÊN SÂU ({APP_VERSION})",
             style="Header.TLabel",
         ).pack(side=tk.LEFT)
 
+        # Thanh đáy ghim cố định dưới cùng để nút Xuất luôn hiển thị rõ ràng
+        bottom = ttk.Frame(self.root, padding=(10, 6, 10, 8))
+        bottom.pack(side=tk.BOTTOM, fill=tk.X)
+
+        self.var_open_after = tk.BooleanVar(value=True)
+        ttk.Checkbutton(bottom, text="Mở thư mục sau khi xuất", variable=self.var_open_after).pack(side=tk.LEFT, padx=(0, 12))
+
+        self.lbl_status = ttk.Label(bottom, text="Sẵn sàng", font=("Segoe UI", 9, "italic"))
+        self.lbl_status.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        self.btn_export = ttk.Button(
+            bottom,
+            text="XUẤT FILE QTT TNCN THEO NĂM & ĐỐI CHIẾU",
+            style="Primary.TButton",
+            command=self.run_export,
+        )
+        self.btn_export.pack(side=tk.RIGHT, padx=(8, 0))
+
+        self.btn_reconcile_excel = ttk.Button(
+            bottom,
+            text="ĐỐI CHIẾU NPT TRÊN EXCEL ĐÃ CÓ",
+            command=self.run_reconcile_existing,
+        )
+        self.btn_reconcile_excel.pack(side=tk.RIGHT)
+
+        # Khung thân cuộn dọc mượt mà (hỗ trợ con lăn chuột)
+        scroll_wrap = ttk.Frame(self.root)
+        scroll_wrap.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
+        self._canvas = tk.Canvas(scroll_wrap, highlightthickness=0, borderwidth=0)
+        v_scroll = ttk.Scrollbar(scroll_wrap, orient=tk.VERTICAL, command=self._canvas.yview)
+        self._canvas.configure(yscrollcommand=v_scroll.set)
+        v_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self._canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        body = ttk.Frame(self._canvas)
+        body_win = self._canvas.create_window((0, 0), window=body, anchor="nw")
+
+        body.bind("<Configure>", lambda _e: self._canvas.configure(scrollregion=self._canvas.bbox("all")))
+        self._canvas.bind("<Configure>", lambda e: self._canvas.itemconfigure(body_win, width=e.width))
+
+        def _on_mousewheel(event: tk.Event) -> None:  # type: ignore[type-arg]
+            w_cls = event.widget.winfo_class() if event.widget else ""
+            if w_cls in ("Treeview", "Listbox", "Text"):
+                return
+            self._canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        self.root.bind_all("<MouseWheel>", _on_mousewheel)
+
         # 1. Chọn nhiều file XML / thư mục XML nhiều năm (có cả tờ khai bổ sung)
-        f1 = ttk.LabelFrame(self.root, text="1. Chọn tờ khai Quyết toán TNCN XML nhiều năm (hỗ trợ cả tờ khai chính thức & bổ sung)", padding=8)
-        f1.pack(fill=tk.X, padx=12, pady=4)
+        f1 = ttk.LabelFrame(body, text="1. Chọn tờ khai Quyết toán TNCN XML nhiều năm (hỗ trợ cả tờ khai chính thức & bổ sung)", padding=(8, 5))
+        f1.pack(fill=tk.X, padx=10, pady=3)
 
         ttk.Button(f1, text="Chọn nhiều file XML...", command=self.add_files).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(f1, text="Chọn thư mục (quét cả thư mục con)...", command=self.add_folder).pack(side=tk.LEFT, padx=(0, 8))
@@ -75,8 +138,8 @@ class PitAuditProApp:
         self.lbl_count.pack(side=tk.RIGHT)
 
         # 1b. Bộ lọc khoảng năm Từ năm ... đến năm ...
-        f_yr = ttk.LabelFrame(self.root, text="2. Lọc kỳ / năm quyết toán cần xuất (tự động chốt tờ khai bổ sung cuối cùng mỗi năm & kế thừa 05-3)", padding=8)
-        f_yr.pack(fill=tk.X, padx=12, pady=4)
+        f_yr = ttk.LabelFrame(body, text="2. Lọc kỳ / năm quyết toán cần xuất (tự động chốt tờ khai bổ sung cuối cùng mỗi năm & kế thừa 05-3)", padding=(8, 5))
+        f_yr.pack(fill=tk.X, padx=10, pady=3)
 
         self.var_filter_year = tk.BooleanVar(value=False)
         ttk.Checkbutton(
@@ -99,14 +162,14 @@ class PitAuditProApp:
 
         ttk.Label(
             f_yr,
-            text="(Bỏ tick để xuất tất cả các năm có trong danh sách; mỗi năm xuất 1 file QTT_TNCN_YYYY.xlsx chuẩn 4 sheet TK, 05-1, 05-2, 05-3)",
+            text="(Bỏ tick = xuất tất cả các năm; mỗi năm xuất QTT_TNCN_YYYY.xlsx chuẩn TK, 05-1, 05-2, 05-3)",
             font=("Segoe UI", 8, "italic"),
             foreground="#555555",
         ).pack(side=tk.LEFT)
 
-        # 2. Chọn 1 hoặc nhiều file / cả thư mục Người phụ thuộc hệ thống TMS để đối chiếu trực tiếp trên 05-3
-        f_tms = ttk.LabelFrame(self.root, text="3. File / Thư mục Người phụ thuộc kết xuất từ TMS (.xls/.xlsx/.csv) — Đối chiếu trực tiếp trên 05-3", padding=6)
-        f_tms.pack(fill=tk.X, padx=12, pady=3)
+        # 2. Chọn 1 hoặc nhiều file / cả thư mục Người phụ thuộc hệ thống TMS
+        f_tms = ttk.LabelFrame(body, text="3. File / Thư mục Người phụ thuộc kết xuất từ TMS (.xls/.xlsx/.csv) — Đối chiếu trực tiếp trên 05-3", padding=(8, 5))
+        f_tms.pack(fill=tk.X, padx=10, pady=3)
 
         self.var_tms_path = tk.StringVar(value="")
         ttk.Label(f_tms, text="File/TM NPT TMS:", width=22).pack(side=tk.LEFT, padx=(0, 6))
@@ -115,13 +178,13 @@ class PitAuditProApp:
         ttk.Button(f_tms, text="Chọn thư mục...", width=14, command=self.pick_tms_folder).pack(side=tk.LEFT, padx=(0, 4))
         ttk.Button(f_tms, text="Xóa", width=6, command=self.clear_tms_files).pack(side=tk.LEFT)
 
-        # 3b. Dữ liệu đối chiếu nâng cao từ TMS (Thu nhập nhiều nơi, Danh bạ NPT/HKD, DS NPT có thu nhập)
+        # 3b. Dữ liệu đối chiếu nâng cao từ TMS
         f_extra = ttk.LabelFrame(
-            self.root,
+            body,
             text="3b. Dữ liệu đối chiếu nâng cao từ TMS (Chọn file hoặc cả thư mục — Tùy chọn: cảnh báo trực tiếp trên 05-1, 05-2, 05-3)",
-            padding=6,
+            padding=(8, 5),
         )
-        f_extra.pack(fill=tk.X, padx=12, pady=3)
+        f_extra.pack(fill=tk.X, padx=10, pady=3)
 
         self.var_multi_inc = tk.StringVar(value="")
         self.var_npt_dir = tk.StringVar(value="")
@@ -134,7 +197,7 @@ class PitAuditProApp:
         ]
         for idx_e, (lbl_e, var_e, lst_e, title_e) in enumerate(extra_specs):
             r_f = ttk.Frame(f_extra)
-            r_f.pack(fill=tk.X, pady=(0, 3 if idx_e < 2 else 0))
+            r_f.pack(fill=tk.X, pady=(0, 2 if idx_e < 2 else 0))
             ttk.Label(r_f, text=lbl_e, width=28).pack(side=tk.LEFT, padx=(0, 6))
             ttk.Entry(r_f, textvariable=var_e, state="readonly").pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
             ttk.Button(
@@ -152,44 +215,44 @@ class PitAuditProApp:
 
         # 3. Chọn nhiều file / cả thư mục Sổ chi tiết tài khoản & Bảng tính lương/thuế nhiều năm
         f_led = ttk.LabelFrame(
-            self.root,
+            body,
             text="4. Sổ chi tiết tài khoản (TK 334, 353, 641, 642, 622, 627, 338, 3335...) & Bảng lương nhiều năm (tự động tách theo từng năm)",
-            padding=8,
+            padding=(8, 5),
         )
-        f_led.pack(fill=tk.X, padx=12, pady=4)
+        f_led.pack(fill=tk.X, padx=10, pady=3)
 
         led_btns = ttk.Frame(f_led)
-        led_btns.pack(fill=tk.X, pady=(0, 4))
+        led_btns.pack(fill=tk.X, pady=(0, 3))
         ttk.Button(led_btns, text="Thêm nhiều file (.xls/.xlsx/.csv)...", command=self.add_ledger_files).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(led_btns, text="Chọn thư mục sổ chi tiết / bảng lương (quét cả thư mục con)...", command=self.add_ledger_folder).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(led_btns, text="Chọn thư mục sổ chi tiết / bảng lương...", command=self.add_ledger_folder).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(led_btns, text="Xóa mục đang chọn", command=self.remove_selected_ledgers).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(led_btns, text="Xóa tất cả", command=self.clear_ledgers).pack(side=tk.LEFT)
-        self.lbl_ledgers = ttk.Label(led_btns, text="Tổng: 0 file sổ chi tiết / bảng lương", font=("Segoe UI", 9, "bold"))
+        self.lbl_ledgers = ttk.Label(led_btns, text="Tổng: 0 file sổ / bảng lương", font=("Segoe UI", 9, "bold"))
         self.lbl_ledgers.pack(side=tk.RIGHT)
 
         led_list_frame = ttk.Frame(f_led)
         led_list_frame.pack(fill=tk.X)
-        self.lst_ledgers = tk.Listbox(led_list_frame, height=4, selectmode=tk.EXTENDED, font=("Segoe UI", 8))
+        self.lst_ledgers = tk.Listbox(led_list_frame, height=3, selectmode=tk.EXTENDED, font=("Segoe UI", 8))
         led_sb = ttk.Scrollbar(led_list_frame, orient=tk.VERTICAL, command=self.lst_ledgers.yview)
         self.lst_ledgers.configure(yscrollcommand=led_sb.set)
         self.lst_ledgers.pack(side=tk.LEFT, fill=tk.X, expand=True)
         led_sb.pack(side=tk.RIGHT, fill=tk.Y)
 
         # Bảng xem trước danh sách file XML TNCN
-        tbl_frame = ttk.Frame(self.root, padding=(12, 4, 12, 4))
+        tbl_frame = ttk.Frame(body, padding=(10, 3, 10, 6))
         tbl_frame.pack(fill=tk.BOTH, expand=True)
 
         cols = ("file_name", "ma_tkhai", "mst", "ten_nnt", "year", "so_lan", "ngay_lap", "status")
-        self.tree = ttk.Treeview(tbl_frame, columns=cols, show="headings", selectmode="extended")
+        self.tree = ttk.Treeview(tbl_frame, columns=cols, show="headings", selectmode="extended", height=5)
         headers: Dict[str, Tuple[str, int, str]] = {
-            "file_name": ("Tên file XML", 230, "w"),
-            "ma_tkhai": ("Mã TK", 80, "center"),
-            "mst": ("MST", 115, "center"),
-            "ten_nnt": ("Tên đơn vị chi trả", 250, "w"),
-            "year": ("Năm", 70, "center"),
-            "so_lan": ("Lần BS", 70, "center"),
-            "ngay_lap": ("Ngày lập", 95, "center"),
-            "status": ("Trạng thái", 130, "w"),
+            "file_name": ("Tên file XML", 210, "w"),
+            "ma_tkhai": ("Mã TK", 75, "center"),
+            "mst": ("MST", 110, "center"),
+            "ten_nnt": ("Tên đơn vị chi trả", 220, "w"),
+            "year": ("Năm", 65, "center"),
+            "so_lan": ("Lần BS", 65, "center"),
+            "ngay_lap": ("Ngày lập", 90, "center"),
+            "status": ("Trạng thái", 120, "w"),
         }
         for c, (txt, w, anc) in headers.items():
             self.tree.heading(c, text=txt)
@@ -203,31 +266,6 @@ class PitAuditProApp:
         hsb.grid(row=1, column=0, sticky="ew")
         tbl_frame.rowconfigure(0, weight=1)
         tbl_frame.columnconfigure(0, weight=1)
-
-        # Thanh đáy
-        bottom = ttk.Frame(self.root, padding=(12, 8, 12, 12))
-        bottom.pack(fill=tk.X)
-
-        self.var_open_after = tk.BooleanVar(value=True)
-        ttk.Checkbutton(bottom, text="Mở thư mục sau khi xuất", variable=self.var_open_after).pack(side=tk.LEFT, padx=(0, 12))
-
-        self.lbl_status = ttk.Label(bottom, text="Sẵn sàng", font=("Segoe UI", 9, "italic"))
-        self.lbl_status.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        self.btn_export = ttk.Button(
-            bottom,
-            text="XUẤT FILE QTT TNCN THEO NĂM & ĐỐI CHIẾU",
-            style="Primary.TButton",
-            command=self.run_export,
-        )
-        self.btn_export.pack(side=tk.RIGHT, padx=(8, 0))
-
-        self.btn_reconcile_excel = ttk.Button(
-            bottom,
-            text="ĐỐI CHIẾU NPT TRÊN EXCEL ĐÃ CÓ",
-            command=self.run_reconcile_existing,
-        )
-        self.btn_reconcile_excel.pack(side=tk.RIGHT)
 
     def _toggle_year_filter(self) -> None:
         state = tk.NORMAL if self.var_filter_year.get() else tk.DISABLED
