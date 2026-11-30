@@ -1450,9 +1450,14 @@ def export_yearly_tncn_with_audit(
 
     for d in latest_per_year:
         yr = d.year or 0
-        out_path = os.path.join(out_dir, f"QTT_TNCN_{yr}.xlsx")
+        base_out_path = os.path.normpath(os.path.join(out_dir, f"QTT_TNCN_{yr}.xlsx"))
+        out_path = _resolve_writable_excel_path(base_out_path)
         # 1. Xuất đúng 4 sheet chuẩn mẫu tax_xml_to_excel: TK, 05-1, 05-2, 05-3
-        write_single_year_tncn_file(out_path, d)
+        try:
+            write_single_year_tncn_file(out_path, d)
+        except PermissionError:
+            out_path = _resolve_writable_excel_path(base_out_path, force_alt=True)
+            write_single_year_tncn_file(out_path, d)
 
         # 2. Mở lại để đối chiếu trực tiếp NPT trên sheet 05-3 TRƯỚC, sau đó mới gắn công thức Số kê khai / Số kiểm tra (sau loại trừ NPT) / Số thuế tính thiếu lên 05-1 & 05-2
         wb = openpyxl.load_workbook(out_path)
@@ -1485,10 +1490,45 @@ def export_yearly_tncn_with_audit(
         if yr_flagged:
             _append_cost_risk_sheet(wb, yr_flagged)
 
-        wb.save(out_path)
+        try:
+            wb.save(out_path)
+        except PermissionError:
+            out_path = _resolve_writable_excel_path(base_out_path, force_alt=True)
+            wb.save(out_path)
         created_files.append(out_path)
 
     return created_files, stats_by_year
+
+
+def _resolve_writable_excel_path(target_path: str, force_alt: bool = False) -> str:
+    """
+    Kiểm tra file đích có đang bị khóa bởi Microsoft Excel hay không.
+    Nếu file cũ đang mở trên Excel (PermissionError), tự động lưu sang tên mới `_moi.xlsx` / `_moi_2.xlsx`
+    để không bao giờ báo lỗi `[Errno 13] Permission denied`.
+    """
+    norm_p = os.path.normpath(target_path)
+    if not force_alt:
+        if not os.path.exists(norm_p):
+            return norm_p
+        try:
+            with open(norm_p, "ab"):
+                pass
+            return norm_p
+        except PermissionError:
+            pass
+
+    stem, ext = os.path.splitext(norm_p)
+    for idx in range(1, 100):
+        cand = f"{stem}_moi{ext}" if idx == 1 else f"{stem}_moi_{idx}{ext}"
+        if not os.path.exists(cand):
+            return cand
+        try:
+            with open(cand, "ab"):
+                pass
+            return cand
+        except PermissionError:
+            continue
+    return f"{stem}_moi_new{ext}"
 
 
 def reconcile_existing_tncn_excel(
@@ -1529,5 +1569,11 @@ def reconcile_existing_tncn_excel(
         )
         stats.update(extra_st)
     add_quick_test_formulas_051_052(wb, tax_year=eff_year)
-    wb.save(excel_path)
+    save_path = _resolve_writable_excel_path(excel_path)
+    try:
+        wb.save(save_path)
+    except PermissionError:
+        save_path = _resolve_writable_excel_path(excel_path, force_alt=True)
+        wb.save(save_path)
+    stats["saved_path"] = save_path
     return stats

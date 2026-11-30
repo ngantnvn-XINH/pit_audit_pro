@@ -599,8 +599,9 @@ class PitAuditProApp:
                     self.btn_export.config(state=tk.NORMAL)
                     self.btn_reconcile_excel.config(state=tk.NORMAL)
                     self.lbl_status.config(text="Đối chiếu NPT thành công!")
+                    saved_p = st.get("saved_path", excel_path)
                     msg = (
-                        f"Đã đối chiếu trực tiếp Người phụ thuộc trên sheet '05-3' của file:\n{excel_path}\n\n"
+                        f"Đã đối chiếu trực tiếp Người phụ thuộc trên sheet '05-3' của file:\n{saved_p}\n\n"
                         f"• Tổng số dòng 05-3: {st['total_rows']}\n"
                         f"• Số dòng KHỚP: {st['matched']}\n"
                         f"• Số dòng CHÊNH LỆCH / CẦN KIỂM TRA: {st['issues']}\n"
@@ -610,7 +611,7 @@ class PitAuditProApp:
                     messagebox.showinfo("Hoàn tất đối chiếu NPT", msg)
                     if open_after:
                         try:
-                            os.startfile(excel_path)
+                            os.startfile(saved_p)
                         except Exception:
                             pass
 
