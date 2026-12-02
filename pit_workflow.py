@@ -618,6 +618,69 @@ def _find_053_reconciled_last_row(wb: openpyxl.Workbook) -> int:
     return last_r
 
 
+def _excel_str_literal(text: str, max_len: int = 245) -> str:
+    """Chuẩn hóa chuỗi nhúng vào công thức Excel (<255 ký tự, escape dấu ngoặc kép)."""
+    s = _clean_text(text).replace('"', "'")
+    if len(s) > max_len:
+        s = s[: max_len - 3].rstrip() + "..."
+    return s
+
+
+def _collect_053_exclusion_reasons(wb: openpyxl.Workbook) -> Tuple[Dict[str, List[str]], Dict[str, List[str]]]:
+    """
+    Thu thập chi tiết lý do loại trừ từng NPT từ sheet '05-3' (cột L, S, V)
+    để hiển thị trực tiếp trên cột Cảnh báo rủi ro [KT7] của sheet '05-1'.
+    """
+    by_mst: Dict[str, List[str]] = {}
+    by_name: Dict[str, List[str]] = {}
+    if "05-3" not in wb.sheetnames:
+        return by_mst, by_name
+    ws = wb["05-3"]
+    if _clean_text(ws.cell(3, 19).value) != "[DC8]":
+        return by_mst, by_name
+
+    for r in range(4, ws.max_row + 1):
+        a_txt = _clean_text(ws.cell(r, 1).value)
+        b_txt = _clean_text(ws.cell(r, 2).value)
+        if _is_total_row_label(a_txt, b_txt):
+            continue
+        if not b_txt and not _clean_text(ws.cell(r, 3).value):
+            continue
+        try:
+            decl_m = int(round(float(str(ws.cell(r, 12).value or 0).replace(",", "").strip() or 0)))
+        except (ValueError, TypeError):
+            decl_m = 0
+        try:
+            valid_m = int(round(float(str(ws.cell(r, 19).value or 0).replace(",", "").strip() or 0)))
+        except (ValueError, TypeError):
+            valid_m = 0
+        dis_m = max(0, decl_m - valid_m)
+        if dis_m <= 0:
+            continue
+
+        npt_name = _clean_text(ws.cell(r, 4).value) or "NPT"
+        npt_mst = clean_mst(ws.cell(r, 6).value)
+        npt_id = npt_mst if npt_mst else "Không có MST"
+        v_reason = _clean_text(ws.cell(r, 22).value)
+        extra_reasons: List[str] = []
+        if v_reason and v_reason.lower() != "hợp lệ":
+            extra_reasons.append(v_reason)
+        for col_extra in (23, 24):
+            ex_txt = _clean_text(ws.cell(r, col_extra).value)
+            if ex_txt and not ex_txt.startswith("(Chưa nạp") and ex_txt.lower() != "hợp lệ":
+                extra_reasons.append(ex_txt)
+        reason = "; ".join(extra_reasons) or _clean_text(ws.cell(r, 18).value) or "Không đủ ĐK giảm trừ"
+        entry = f"{npt_name} ({npt_id}, loại {dis_m}T): {reason}"
+
+        nnt_mst = clean_mst(ws.cell(r, 3).value)
+        if nnt_mst:
+            by_mst.setdefault(nnt_mst, []).append(entry)
+        if b_txt:
+            by_name.setdefault(b_txt.upper(), []).append(entry)
+
+    return by_mst, by_name
+
+
 def add_quick_test_formulas_051_052(
     wb: openpyxl.Workbook,
     tax_year: Optional[int] = None,
@@ -687,8 +750,9 @@ def add_quick_test_formulas_051_052(
             (27, f"Số kiểm tra\n(Tính lại {bracket_lbl})", "[KT4]", 16),
             (28, "Số thuế tính thiếu\n(=MAX(0, KT - KK))", "[KT5]", 17),
             (29, "Kiểm tra GTGC\n(M vs Bản thân+NPT)", "[KT6]", 18),
-            (30, "Cảnh báo rủi ro\n(05-1)", "[KT7]", 36),
+            (30, "Cảnh báo rủi ro & Lý do loại trừ\n(05-1)", "[KT7]", 54),
         ]
+        reasons_by_mst, reasons_by_name = _collect_053_exclusion_reasons(wb)
         for cc, title, code, w in defs_051:
             c2 = ws1.cell(2, cc, title)
             c2.font = f_hdr
@@ -781,12 +845,26 @@ def add_quick_test_formulas_051_052(
                 f'IF(M{r}>({self_yr}+L{r}*12*{dep_mo})+1000,"VƯỢT MỨC GTGC",'
                 f'IF(AND({uq_expr},M{r}<{self_yr}),"THIẾU GT BẢN THÂN","Hợp lệ")))',
             )
-            # AD: Cảnh báo rủi ro tổng hợp
+            # AD: Cảnh báo rủi ro tổng hợp (kèm chi tiết lý do loại trừ NPT từ sheet 05-3)
+            nnt_reasons = (
+                reasons_by_mst.get(norm_c_mst)
+                or reasons_by_name.get(b_txt.upper())
+                or []
+            )
+            reason_detail = "; ".join(dict.fromkeys(nnt_reasons))
+            truy_thu_lbl = _excel_str_literal(
+                f"TRUY THU DO LOẠI TRỪ NPT: {reason_detail}" if reason_detail else "TRUY THU DO LOẠI TRỪ NPT"
+            )
+            no_tax_lbl = _excel_str_literal(
+                f"LOẠI TRỪ NPT (Chưa đến ngưỡng nộp thuế): {reason_detail}"
+                if reason_detail
+                else "LOẠI TRỪ NPT (Chưa đến ngưỡng nộp thuế)"
+            )
             ws1.cell(
                 r,
                 30,
-                f'=IF(AND(X{r}>0,AB{r}>1000),"TRUY THU DO LOẠI TRỪ NPT",'
-                f'IF(X{r}>0,"LOẠI TRỪ NPT (Chưa đến ngưỡng nộp thuế)",'
+                f'=IF(AND(X{r}>0,AB{r}>1000),"{truy_thu_lbl}",'
+                f'IF(X{r}>0,"{no_tax_lbl}",'
                 f'IF(AND({uq_expr},ABS(AA{r}-Z{r})>1000),"TÍNH SAI THUẾ (ỦY QUYỀN QT)",'
                 f'IF(AC{r}<>"Hợp lệ",AC{r},'
                 f'IF(AND(H{r}>{self_yr},R{r}=0,AA{r}>0),"RỦI RO: TN CAO CHƯA KHẤU TRỪ",'

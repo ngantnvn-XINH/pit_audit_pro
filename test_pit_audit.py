@@ -1288,6 +1288,63 @@ class TestPitAuditPro(unittest.TestCase):
             self.assertTrue(str(ws1["AA4"].value).startswith("="))
             self.assertEqual(ws1["AB4"].value, "=MAX(0,AA4-Z4)")
 
+    def test_v21_051_risk_column_includes_detailed_npt_exclusion_reason(self) -> None:
+        """Kiểm thử v2.1: Cột Cảnh báo rủi ro (AD) trên 05-1 phải ghi rõ lý do loại trừ NPT (Không có MST, ngoài kỳ ĐK TMS...) và giới hạn an toàn < 255 ký tự."""
+        from pit_workflow import export_yearly_tncn_with_audit
+        from tax_parser import parse_tax_xml
+
+        xml_05qtt = """<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu xmlns="http://kekhaithue.gdt.gov.vn/TKhaiThue">
+  <HSoKhaiThue>
+    <TTinChung><TTinTKhaiThue>
+      <TKhaiThue><maTKhai>953</maTKhai><tenTKhai>Tờ khai quyết toán thuế TNCN (05/QTT-TNCN)</tenTKhai>
+        <KyKKhaiThue><kieuKy>Y</kieuKy><kyKKhai>2024</kyKKhai><kyKKhaiTuNgay>01/01/2024</kyKKhaiTuNgay><kyKKhaiDenNgay>31/12/2024</kyKKhaiDenNgay></KyKKhaiThue>
+        <ngayLapTKhai>2025-03-20</ngayLapTKhai><soLan>0</soLan>
+      </TKhaiThue>
+      <NNT><mst>0300000998</mst><tenNNT>CONG TY GIA LAP REASON</tenNNT></NNT>
+    </TTinTKhaiThue></TTinChung>
+    <CTieuTKhaiChinh/>
+    <PLuc>
+      <PL05_1_BK_QTT>
+        <BK051>
+          <ct07>NGUYEN VAN TEST</ct07><ct08>8000000001</ct08><ct09></ct09><ct10>1</ct10>
+          <ct11>300000000</ct11><ct14>184800000</ct14><ct19>0</ct19><ct20>115200000</ct20><ct21>8000000</ct21><ct23>8000000</ct23>
+        </BK051>
+      </PL05_1_BK_QTT>
+      <PL05_3_BK_QTT>
+        <BK053>
+          <ct07>NGUYEN VAN TEST</ct07><ct08>8000000001</ct08><ct09>BE MOT</ct09>
+          <ct10>10/05/2020</ct10><ct11></ct11><ct14>Con</ct14><ct15>01/2024</ct15><ct16>12/2024</ct16>
+        </BK053>
+      </PL05_3_BK_QTT>
+    </PLuc>
+  </HSoKhaiThue>
+</HSoThueDTu>"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            xml_p = os.path.join(tmpdir, "05qtt_2024.xml")
+            out_dir = os.path.join(tmpdir, "out")
+            os.makedirs(out_dir, exist_ok=True)
+            with open(xml_p, "w", encoding="utf-8") as f:
+                f.write(xml_05qtt)
+
+            files, _ = export_yearly_tncn_with_audit(
+                declarations=[parse_tax_xml(xml_p)],
+                tms_npt_paths=[],
+                out_dir=out_dir,
+                year_from=2024,
+                year_to=2024,
+            )
+            self.assertEqual(len(files), 1)
+            wb = openpyxl.load_workbook(files[0], data_only=False)
+            ws1 = wb["05-1"]
+            ad4 = str(ws1["AD4"].value)
+            self.assertTrue(ad4.startswith("="))
+            self.assertIn("TRUY THU DO LOẠI TRỪ NPT:", ad4)
+            self.assertIn("BE MOT", ad4)
+            self.assertIn("Không có MST", ad4)
+            self.assertIn("loại 12T", ad4)
+            self.assertIn("NPT KHÔNG CÓ MÃ SỐ THUẾ", ad4)
+
 
 if __name__ == "__main__":
     unittest.main()

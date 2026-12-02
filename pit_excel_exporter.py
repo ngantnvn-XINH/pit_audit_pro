@@ -152,6 +152,22 @@ def export_pit_audit_workbook(
         c.alignment = al_c
         c.border = b_thin
 
+    reasons_by_mst: dict = {}
+    reasons_by_name: dict = {}
+    for res in npt_results:
+        if res.disallowed_months <= 0:
+            continue
+        npt_id = res.src.mst_npt or "Không có MST"
+        item_txt = f"{res.src.ho_ten_npt or 'NPT'} ({npt_id}, loại {res.disallowed_months}T): {res.status}"
+        if res.src.mst_nnt:
+            reasons_by_mst.setdefault(res.src.mst_nnt, []).append(item_txt)
+        if res.src.ho_ten_nnt:
+            reasons_by_name.setdefault(res.src.ho_ten_nnt.strip().upper(), []).append(item_txt)
+
+    def _cap_formula_str(s: str, max_len: int = 245) -> str:
+        s = " ".join(str(s or "").split()).replace('"', "'")
+        return (s[: max_len - 3].rstrip() + "...") if len(s) > max_len else s
+
     for idx, r1 in enumerate(decl.rows_051, start=1):
         r = idx + 1
         other_ded = r1.tu_thien + r1.bao_hiem + r1.quy_huu_tri
@@ -166,13 +182,24 @@ def export_pit_audit_workbook(
         pit_kt_formula = excel_formula_progressive_pit_annual(f"P{r}", year=decl.year)
         truy_thu_formula = f"=MAX(0,Q{r}-K{r})"
 
+        nnt_rs = reasons_by_mst.get(r1.mst) or reasons_by_name.get((r1.ho_ten or "").strip().upper()) or []
+        rs_txt = "; ".join(dict.fromkeys(nnt_rs))
+        lbl_truy_thu = _cap_formula_str(
+            f"Phát sinh truy thu TNCN (Loại trừ NPT: {rs_txt})" if rs_txt else "Phát sinh truy thu TNCN"
+        )
+        lbl_no_tax = _cap_formula_str(
+            f"Có NPT bị loại (chưa đến ngưỡng nộp thuế): {rs_txt}"
+            if rs_txt
+            else "Có NPT bị loại (chưa đến ngưỡng nộp thuế)"
+        )
+
         vals = [
             idx, r1.ho_ten, r1.mst, r1.cccd, "X" if r1.uy_quyen else "",
             r1.tong_tnct, r1.tn_mien_giam, r1.giam_tru_gia_canh,
             other_ded, r1.tn_tinh_thue, r1.thue_da_khau_tru,
             0, npt_disallowed_formula, f"=M{r}*TongHop_KiemTra_TNCN!$C$5", 0,
             tntt_kt_formula, pit_kt_formula, truy_thu_formula,
-            f'=IF(R{r}>0,"Phát sinh truy thu TNCN",IF(M{r}>0,"Có NPT bị loại (chưa đến ngưỡng nộp thuế)",""))',
+            f'=IF(R{r}>0,"{lbl_truy_thu}",IF(M{r}>0,"{lbl_no_tax}",""))',
         ]
         for ci, v in enumerate(vals, start=1):
             c = ws_051.cell(r, ci, v)
