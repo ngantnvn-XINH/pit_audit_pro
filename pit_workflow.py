@@ -536,7 +536,26 @@ def _append_cost_risk_sheet(wb: openpyxl.Workbook, flagged: List[FlaggedCostEntr
     ws.freeze_panes = "A2"
 
 
-def _append_payroll_reconcile_sheet(wb: openpyxl.Workbook, yr: int, ls: LedgerAuditSummary) -> None:
+def _bctc_pair(bctc_decl: TaxDeclaration, code: str) -> Tuple[float, float]:
+    inds = bctc_decl.indicators or {}
+    def _num(val: Any) -> float:
+        try:
+            return float(val or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    dau = _num(inds.get(f"{code}_dau") or inds.get(f"{code}_sodaunam") or inds.get(f"ct{code}_dau"))
+    cuoi = _num(inds.get(f"{code}_cuoi") or inds.get(f"{code}_socuoinam") or inds.get(f"ct{code}_cuoi") or inds.get(code))
+    return round(dau), round(cuoi)
+
+
+def _append_payroll_reconcile_sheet(
+    wb: openpyxl.Workbook,
+    yr: int,
+    ls: Optional[LedgerAuditSummary] = None,
+    bctc_decl: Optional[TaxDeclaration] = None,
+) -> None:
+    if ls is None and bctc_decl is None:
+        return
     sname = "DoiChieu_QuyLuong_334"
     if sname in wb.sheetnames:
         del wb[sname]
@@ -548,6 +567,7 @@ def _append_payroll_reconcile_sheet(wb: openpyxl.Workbook, yr: int, ls: LedgerAu
     f_reg = Font(name="Calibri", size=9)
     f_bold = Font(name="Calibri", size=9, bold=True)
     fill_hdr = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
+    fill_warn = PatternFill(start_color="FFF2CC", end_color="FFF2CC", fill_type="solid")
     thin = Side(style="thin", color="000000")
     b_thin = Border(left=thin, right=thin, top=thin, bottom=thin)
     al_c = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -555,48 +575,120 @@ def _append_payroll_reconcile_sheet(wb: openpyxl.Workbook, yr: int, ls: LedgerAu
     al_r = Alignment(horizontal="right", vertical="center")
 
     ws.merge_cells("A1:F1")
-    ws["A1"] = f"ĐỐI CHIẾU QUỸ LƯƠNG (TK 334), BẢO HIỂM (TK 338) & THUẾ TNCN (TK 3335) — NĂM {yr}"
+    ws["A1"] = f"ĐỐI CHIẾU QUỸ LƯƠNG (TK 334), BẢO HIỂM (TK 338), THUẾ TNCN (TK 3335) & BCTC PTRR-21 — NĂM {yr}"
     ws["A1"].font = f_title
     ws["A1"].alignment = al_c
     ws.row_dimensions[1].height = 24
-
-    hdrs = ["STT", "Chỉ tiêu đối chiếu", "Số liệu trên Sổ kế toán", "Số liệu trên 05/QTT-TNCN (TK)", "Chênh lệch (Sổ KT - TK)", "Ghi chú nghiệp vụ"]
-    ws.row_dimensions[3].height = 24
-    for ci, h in enumerate(hdrs, start=1):
-        c = ws.cell(3, ci, h)
-        c.font = f_hdr
-        c.fill = fill_hdr
-        c.alignment = al_c
-        c.border = b_thin
 
     has_tk = "TK" in wb.sheetnames
     tnct_ref = "=TK!D41+TK!D43+TK!D45" if has_tk else 0
     thue_ref = "=TK!D47" if has_tk else 0
 
-    rows_spec = [
-        (1, "Phát sinh Có TK 334 (Lương, thưởng phải trả) vs Tổng TNCT trên TK", round(ls.tk334_credit_total), tnct_ref, "Chênh lệch thường do lương tháng 12 chi trả sang năm sau hoặc khoản không chịu thuế"),
-        (2, "Phát sinh Nợ TK 334 (Thực chi trả NLĐ) vs Tổng TNCT trên TK", round(ls.tk334_debit_total), tnct_ref, "Thuế TNCN tính theo thời điểm thực chi trả (Khoản 2 Điều 8 TT 111/2013)"),
-        (3, "Bảo hiểm bắt buộc khấu trừ lương (TK 3383/3384/3386)", round(ls.tk338_insurance_total), 0, "Đối chiếu tổng BHXH/BHYT/BHTN phần NLĐ đóng trên 05-1"),
-        (4, "Thuế TNCN phải nộp phát sinh (Có TK 3335) vs Tổng thuế khấu trừ trên TK", round(ls.tk3335_credit_total), thue_ref, "Kiểm tra số thuế TNCN đã khấu trừ trên sổ sách khớp tờ khai QTT"),
-        (5, "Tổng chi Quỹ khen thưởng, phúc lợi (Nợ TK 353)", round(ls.tk353_debit_total), 0, "Rà soát các khoản chi phúc lợi đích danh cá nhân có nguy cơ bỏ sót TNCT"),
-    ]
-    for r_i, (stt, lbl, acc_v, tk_v, note) in enumerate(rows_spec, start=4):
-        ws.row_dimensions[r_i].height = 22
-        ws.cell(r_i, 1, stt).alignment = al_c
-        ws.cell(r_i, 2, lbl).alignment = al_l
-        ws.cell(r_i, 3, acc_v).number_format = "#,##0"
-        ws.cell(r_i, 3).alignment = al_r
-        ws.cell(r_i, 4, tk_v).number_format = "#,##0"
-        ws.cell(r_i, 4).alignment = al_r
-        ws.cell(r_i, 5, f"=C{r_i}-D{r_i}").number_format = "#,##0"
-        ws.cell(r_i, 5).alignment = al_r
-        ws.cell(r_i, 6, note).alignment = al_l
-        for ci in range(1, 7):
-            c = ws.cell(r_i, ci)
-            c.font = f_bold if ci == 5 else f_reg
+    next_row = 3
+    if ls is not None:
+        hdrs = ["STT", "Chỉ tiêu đối chiếu", "Số liệu trên Sổ kế toán", "Số liệu trên 05/QTT-TNCN (TK)", "Chênh lệch (Sổ KT - TK)", "Ghi chú nghiệp vụ"]
+        ws.row_dimensions[3].height = 24
+        for ci, h in enumerate(hdrs, start=1):
+            c = ws.cell(3, ci, h)
+            c.font = f_hdr
+            c.fill = fill_hdr
+            c.alignment = al_c
             c.border = b_thin
 
-    for ci, w in enumerate([6, 44, 20, 22, 20, 44], start=1):
+        rows_spec = [
+            (1, "Phát sinh Có TK 334 (Lương, thưởng phải trả) vs Tổng TNCT trên TK", round(ls.tk334_credit_total), tnct_ref, "Chênh lệch thường do lương tháng 12 chi trả sang năm sau hoặc khoản không chịu thuế"),
+            (2, "Phát sinh Nợ TK 334 (Thực chi trả NLĐ) vs Tổng TNCT trên TK", round(ls.tk334_debit_total), tnct_ref, "Thuế TNCN tính theo thời điểm thực chi trả (Khoản 2 Điều 8 TT 111/2013)"),
+            (3, "Bảo hiểm bắt buộc khấu trừ lương (TK 3383/3384/3386)", round(ls.tk338_insurance_total), 0, "Đối chiếu tổng BHXH/BHYT/BHTN phần NLĐ đóng trên 05-1"),
+            (4, "Thuế TNCN phải nộp phát sinh (Có TK 3335) vs Tổng thuế khấu trừ trên TK", round(ls.tk3335_credit_total), thue_ref, "Kiểm tra số thuế TNCN đã khấu trừ trên sổ sách khớp tờ khai QTT"),
+            (5, "Tổng chi Quỹ khen thưởng, phúc lợi (Nợ TK 353)", round(ls.tk353_debit_total), 0, "Rà soát các khoản chi phúc lợi đích danh cá nhân có nguy cơ bỏ sót TNCT"),
+            (6, "Tổng chi Quỹ khen thưởng, phúc lợi (Nợ TK 431 - QĐ15 cũ)", round(ls.tk431_debit_total), 0, "Rà soát các khoản chi từ TK 431 cho cá nhân chưa kê khai thuế TNCN"),
+            (7, "Phát sinh Nợ TK 421 (Chi trả cổ tức / Phân phối lợi nhuận)", round(ls.tk421_debit_total), 0, "Rà soát chi trả cổ tức/lợi nhuận cho cá nhân (thuế suất đầu tư vốn 5%)"),
+        ]
+        for r_i, (stt, lbl, acc_v, tk_v, note) in enumerate(rows_spec, start=4):
+            ws.row_dimensions[r_i].height = 22
+            ws.cell(r_i, 1, stt).alignment = al_c
+            ws.cell(r_i, 2, lbl).alignment = al_l
+            ws.cell(r_i, 3, acc_v).number_format = "#,##0"
+            ws.cell(r_i, 3).alignment = al_r
+            ws.cell(r_i, 4, tk_v).number_format = "#,##0"
+            ws.cell(r_i, 4).alignment = al_r
+            ws.cell(r_i, 5, f"=C{r_i}-D{r_i}").number_format = "#,##0"
+            ws.cell(r_i, 5).alignment = al_r
+            ws.cell(r_i, 6, note).alignment = al_l
+            for ci in range(1, 7):
+                c = ws.cell(r_i, ci)
+                c.font = f_bold if ci == 5 else f_reg
+                c.border = b_thin
+            next_row = r_i + 2
+
+    if bctc_decl is not None:
+        ws.cell(next_row, 1, "TIÊU CHÍ 21 PTRR: ĐỐI CHIẾU BIẾN ĐỘNG BCTC (MÃ 314, 322, 421) VỚI QTT TNCN").font = Font(
+            name="Calibri", size=10, bold=True, color="1F4E78"
+        )
+        r_h2 = next_row + 1
+        hdrs2 = [
+            "STT",
+            "Chỉ tiêu BCTC (PTRR 21)",
+            "Số đầu năm (BCTC)",
+            "Số cuối năm (BCTC)",
+            "Biến động (Cuối - Đầu)",
+            "Cảnh báo rủi ro TNCN (Công thức động)",
+        ]
+        ws.row_dimensions[r_h2].height = 24
+        for ci, h in enumerate(hdrs2, start=1):
+            c = ws.cell(r_h2, ci, h)
+            c.font = f_hdr
+            c.fill = fill_hdr
+            c.alignment = al_c
+            c.border = b_thin
+
+        d314, c314 = _bctc_pair(bctc_decl, "314")
+        d322, c322 = _bctc_pair(bctc_decl, "322")
+        d421, c421 = _bctc_pair(bctc_decl, "421")
+        tnct_check = "(TK!D41+TK!D43+TK!D45)" if has_tk else "0"
+
+        ptrr_rows = [
+            (
+                1,
+                "Phải trả người lao động (Mã [314] - TK 334)",
+                d314,
+                c314,
+                f'=IF(AND({tnct_check}=0,OR(C{{r}}>0,D{{r}}>0)),"CÓ DƯ LƯƠNG [314] NHƯNG CHƯA KÊ KHAI TNCT TNCN","Theo dõi đối chiếu quỹ lương (05/QTT)")',
+            ),
+            (
+                2,
+                "Quỹ khen thưởng, phúc lợi (Mã [322] - TK 353/431)",
+                d322,
+                c322,
+                '=IF(E{r}<0,"QUỸ KTPL GIẢM - RÀ SOÁT CHI THƯỞNG/PHÚC LỢI CHƯA TÍNH THUẾ TNCN",IF(D{r}>0,"CÓ SỐ DƯ QUỸ KTPL - THEO DÕI CHI THƯỞNG NLĐ","Không phát sinh"))',
+            ),
+            (
+                3,
+                "Lợi nhuận sau thuế chưa phân phối (Mã [421])",
+                d421,
+                c421,
+                '=IF(E{r}<0,"LN CHƯA PP GIẢM - RÀ SOÁT CHI TRẢ CỔ TỨC/LN CHO CÁ NHÂN (THUẾ ĐTV 5%)","Theo dõi biến động phân phối LN")',
+            ),
+        ]
+        for idx_p, (stt, lbl, d_v, c_v, f_tpl) in enumerate(ptrr_rows, start=r_h2 + 1):
+            ws.row_dimensions[idx_p].height = 24
+            ws.cell(idx_p, 1, stt).alignment = al_c
+            ws.cell(idx_p, 2, lbl).alignment = al_l
+            ws.cell(idx_p, 3, d_v).number_format = "#,##0"
+            ws.cell(idx_p, 3).alignment = al_r
+            ws.cell(idx_p, 4, c_v).number_format = "#,##0"
+            ws.cell(idx_p, 4).alignment = al_r
+            ws.cell(idx_p, 5, f"=D{idx_p}-C{idx_p}").number_format = "#,##0"
+            ws.cell(idx_p, 5).alignment = al_r
+            ws.cell(idx_p, 6, f_tpl.format(r=idx_p)).alignment = al_l
+            for ci in range(1, 7):
+                c = ws.cell(idx_p, ci)
+                c.font = f_bold if ci in (5, 6) else f_reg
+                c.border = b_thin
+                if ci == 6 and ((idx_p == r_h2 + 2 and c322 < d322) or (idx_p == r_h2 + 3 and c421 < d421)):
+                    c.fill = fill_warn
+
+    for ci, w in enumerate([6, 44, 20, 22, 20, 48], start=1):
         ws.column_dimensions[get_column_letter(ci)].width = w
 
 
@@ -1497,14 +1589,28 @@ def export_yearly_tncn_with_audit(
     đối chiếu trực tiếp Người phụ thuộc trên sheet `05-3` và tách đúng sổ chi tiết/bảng lương từng năm.
     """
     tncn_valid = []
+    bctc_valid = []
     for d in declarations:
-        if d.error is not None or d.tax_type != "TNCN":
+        if d.error is not None:
+            continue
+        if d.tax_type == "BCTC":
+            if year_from is not None and d.year is not None and d.year < year_from:
+                continue
+            if year_to is not None and d.year is not None and d.year > year_to:
+                continue
+            bctc_valid.append(d)
+            continue
+        if d.tax_type != "TNCN":
             continue
         if year_from is not None and d.year is not None and d.year < year_from:
             continue
         if year_to is not None and d.year is not None and d.year > year_to:
             continue
         tncn_valid.append(d)
+
+    bctc_by_year = {
+        bd.year: bd for bd in filter_latest_per_year(bctc_valid) if bd.year is not None
+    }
 
     if not tncn_valid:
         raise ValueError("Không tìm thấy tờ khai Quyết toán TNCN nào hợp lệ trong khoảng năm đã chọn.")
@@ -1569,9 +1675,11 @@ def export_yearly_tncn_with_audit(
         add_quick_test_formulas_051_052(wb, tax_year=d.year)
 
         yr_ledger = ledgers_by_year.get(yr)
+        yr_bctc = bctc_by_year.get(yr)
         yr_flagged: List[FlaggedCostEntry] = []
+        if yr_ledger or yr_bctc:
+            _append_payroll_reconcile_sheet(wb, yr, yr_ledger, bctc_decl=yr_bctc)
         if yr_ledger:
-            _append_payroll_reconcile_sheet(wb, yr, yr_ledger)
             yr_flagged.extend(yr_ledger.flagged_entries)
         if undated_ledger and undated_ledger.flagged_entries:
             yr_flagged.extend(undated_ledger.flagged_entries)

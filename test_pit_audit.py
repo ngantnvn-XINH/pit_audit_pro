@@ -1345,6 +1345,98 @@ class TestPitAuditPro(unittest.TestCase):
             self.assertIn("loại 12T", ad4)
             self.assertIn("NPT KHÔNG CÓ MÃ SỐ THUẾ", ad4)
 
+    def test_v22_ptrr21_bctc_314_322_421_and_ledger_431_421(self) -> None:
+        """Kiểm thử v2.2: Tiêu chí 21 PTRR (BCTC Mã 314/322/421 & Sổ TK 431/421) giữ nguyên bảng cũ và cảnh báo chi thưởng/cổ tức."""
+        import datetime
+        from pit_workflow import export_yearly_tncn_with_audit
+        from tax_parser import TaxDeclaration, parse_tax_xml
+
+        xml_05qtt = """<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu xmlns="http://kekhaithue.gdt.gov.vn/TKhaiThue">
+  <HSoKhaiThue>
+    <TTinChung><TTinTKhaiThue>
+      <TKhaiThue><maTKhai>953</maTKhai><tenTKhai>Tờ khai quyết toán thuế TNCN (05/QTT-TNCN)</tenTKhai>
+        <KyKKhaiThue><kieuKy>Y</kieuKy><kyKKhai>2024</kyKKhai><kyKKhaiTuNgay>01/01/2024</kyKKhaiTuNgay><kyKKhaiDenNgay>31/12/2024</kyKKhaiDenNgay></KyKKhaiThue>
+        <ngayLapTKhai>2025-03-20</ngayLapTKhai><soLan>0</soLan>
+      </TKhaiThue>
+      <NNT><mst>0300000776</mst><tenNNT>CONG TY GIA LAP PTRR21</tenNNT></NNT>
+    </TTinTKhaiThue></TTinChung>
+    <CTieuTKhaiChinh><ct41>0</ct41><ct43>0</ct43><ct45>0</ct45><ct47>0</ct47></CTieuTKhaiChinh>
+    <PLuc>
+      <PL05_1_BK_QTT>
+        <BK051>
+          <ct07>NHAN VIEN A</ct07><ct08>8000000002</ct08><ct09></ct09><ct10>0</ct10>
+          <ct11>120000000</ct11><ct14>132000000</ct14><ct19>0</ct19><ct20>0</ct20><ct21>0</ct21><ct23>0</ct23>
+        </BK051>
+      </PL05_1_BK_QTT>
+    </PLuc>
+  </HSoKhaiThue>
+</HSoThueDTu>"""
+
+        bctc_2024 = TaxDeclaration(
+            file_path="bctc2024.xml",
+            file_name="bctc2024.xml",
+            mst="0300000776",
+            ten_nnt="CONG TY GIA LAP PTRR21",
+            ma_tkhai="BCTC",
+            ten_tkhai="Báo cáo tài chính",
+            ky_kkhai="2024",
+            tu_ngay=datetime.date(2024, 1, 1),
+            den_ngay=datetime.date(2024, 12, 31),
+            tax_type="BCTC",
+            indicators={
+                "314_dau": 50_000_000,
+                "314_cuoi": 80_000_000,
+                "322_dau": 100_000_000,
+                "322_cuoi": 40_000_000,   # Giảm 60tr!
+                "421_dau": 500_000_000,
+                "421_cuoi": 300_000_000,  # Giảm 200tr!
+            },
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            xml_p = os.path.join(tmpdir, "05qtt_2024.xml")
+            ledger_p = os.path.join(tmpdir, "so_2024.xlsx")
+            out_dir = os.path.join(tmpdir, "out")
+            os.makedirs(out_dir, exist_ok=True)
+            with open(xml_p, "w", encoding="utf-8") as f:
+                f.write(xml_05qtt)
+
+            wb_l = openpyxl.Workbook()
+            ws_l = wb_l.active
+            ws_l.append(["Ngày chứng từ", "Số CT", "Diễn giải", "TK Nợ", "TK Có", "Phát sinh Nợ", "Phát sinh Có"])
+            ws_l.append(["15/06/2024", "PC01", "Chi thưởng lễ từ quỹ KTPL", "431", "111", 30_000_000, 0])
+            ws_l.append(["20/09/2024", "PC02", "Chia cổ tức lợi nhuận", "421", "112", 200_000_000, 0])
+            wb_l.save(ledger_p)
+
+            files, _ = export_yearly_tncn_with_audit(
+                declarations=[parse_tax_xml(xml_p), bctc_2024],
+                tms_npt_paths=[],
+                ledger_paths=[ledger_p],
+                out_dir=out_dir,
+                year_from=2024,
+                year_to=2024,
+            )
+            self.assertEqual(len(files), 1)
+            wb = openpyxl.load_workbook(files[0], data_only=False)
+            self.assertIn("DoiChieu_QuyLuong_334", wb.sheetnames)
+            ws = wb["DoiChieu_QuyLuong_334"]
+            # Bảng cũ 1..5 giữ nguyên + thêm dòng 6 (TK 431) & dòng 7 (TK 421)
+            self.assertEqual(ws.cell(9, 1).value, 6)
+            self.assertEqual(ws.cell(9, 3).value, 30_000_000)
+            self.assertEqual(ws.cell(10, 1).value, 7)
+            self.assertEqual(ws.cell(10, 3).value, 200_000_000)
+            # Bảng PTRR-21 BCTC (314, 322, 421)
+            labels = [str(ws.cell(r, 2).value or "") for r in range(1, ws.max_row + 1)]
+            r_314 = next(i + 1 for i, lb in enumerate(labels) if "Mã [314]" in lb)
+            r_322 = next(i + 1 for i, lb in enumerate(labels) if "Mã [322]" in lb)
+            r_421 = next(i + 1 for i, lb in enumerate(labels) if "Mã [421]" in lb)
+            self.assertEqual(ws.cell(r_314, 3).value, 50_000_000)
+            self.assertEqual(ws.cell(r_314, 4).value, 80_000_000)
+            self.assertEqual(ws.cell(r_322, 5).value, f"=D{r_322}-C{r_322}")
+            self.assertIn("QUỸ KTPL GIẢM", str(ws.cell(r_322, 6).value))
+            self.assertIn("LN CHƯA PP GIẢM", str(ws.cell(r_421, 6).value))
+
 
 if __name__ == "__main__":
     unittest.main()

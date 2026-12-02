@@ -143,6 +143,8 @@ class LedgerAuditSummary:
     tk3335_credit_total: float = 0.0  # Tổng Thuế TNCN phải nộp phát sinh (Có 3335)
     tk3335_debit_total: float = 0.0   # Tổng Thuế TNCN đã nộp NSNN (Nợ 3335)
     tk353_debit_total: float = 0.0    # Tổng chi Quỹ khen thưởng, phúc lợi (Nợ 353)
+    tk431_debit_total: float = 0.0    # Tổng chi Quỹ khen thưởng, phúc lợi theo QĐ 15 cũ (Nợ 431)
+    tk421_debit_total: float = 0.0    # Phát sinh Nợ TK 421 (Chi trả cổ tức / Phân phối LN)
     flagged_entries: List[FlaggedCostEntry] = field(default_factory=list)
 
 
@@ -185,8 +187,8 @@ def _classify_risk(dien_giai: str, tk_no: str, tk_co: str, amount: float) -> Opt
         return None
 
     is_cost_or_welfare = (
-        tk_no.startswith(("641", "642", "622", "627", "154", "353", "811"))
-        or tk_co.startswith("353")
+        tk_no.startswith(("641", "642", "622", "627", "154", "353", "431", "811"))
+        or tk_co.startswith(("353", "431"))
         or not tk_no
     )
     if not is_cost_or_welfare:
@@ -285,6 +287,12 @@ def scan_accounting_ledgers_by_year(file_paths: Sequence[str]) -> Dict[Optional[
                 if tk_no.startswith("353") and (ps_no > 0 or amt > 0):
                     b.tk353_debit_total += (ps_no or amt)
 
+                if tk_no.startswith("431") and (ps_no > 0 or amt > 0):
+                    b.tk431_debit_total += (ps_no or amt)
+
+                if tk_no.startswith("421") and ps_no > 0:
+                    b.tk421_debit_total += ps_no
+
                 risk = _classify_risk(dien_giai, tk_no, tk_co, amt)
                 if risk is not None:
                     nhom, muc_do, can_cu = risk
@@ -322,5 +330,7 @@ def scan_accounting_ledgers(file_paths: Sequence[str]) -> LedgerAuditSummary:
         merged.tk3335_credit_total += b.tk3335_credit_total
         merged.tk3335_debit_total += b.tk3335_debit_total
         merged.tk353_debit_total += b.tk353_debit_total
+        merged.tk431_debit_total += b.tk431_debit_total
+        merged.tk421_debit_total += b.tk421_debit_total
         merged.flagged_entries.extend(b.flagged_entries)
     return merged
