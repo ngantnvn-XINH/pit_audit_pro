@@ -923,8 +923,19 @@ def add_quick_test_formulas_051_052(
             # Z: Số kê khai (Ủy quyền lấy cột T Tổng thuế phải nộp; Không ủy quyền lấy cột R Số thuế đã khấu trừ)
             ws1.cell(r, 26, f"=IF({uq_expr},T{r},R{r})").number_format = NUM
 
-            # AA: Số kiểm tra (Thuế TNCN tính lại sau khi đã loại trừ NPT)
-            ws1.cell(r, 27, excel_formula_progressive_pit_annual(f"Y{r}", year=yr)).number_format = NUM
+            # AA: Số kiểm tra:
+            # - Mặc định: Thuế TNCN tính lại sau khi đã loại trừ NPT (biểu lũy tiến theo Y)
+            # - Nếu KHÔNG ĐỦ ĐK UQ (cột AF):
+            #   + Chỉ loại UQ (X=0): lấy cột R (Số thuế đã khấu trừ) -> chênh lệch = số thuế nộp thừa (U)
+            #   + Vừa loại NPT (X>0) vừa loại UQ: lấy (Thuế tính lại sau loại NPT) + U (số thuế nộp thừa)
+            pit_recalc = excel_formula_progressive_pit_annual(f"Y{r}", year=yr)
+            pit_expr = pit_recalc[1:] if pit_recalc.startswith("=") else pit_recalc
+            uq_disq_expr = f'ISNUMBER(SEARCH("KHÔNG ĐỦ ĐK UQ",AF{r}))'
+            ws1.cell(
+                r,
+                27,
+                f"=IF({uq_disq_expr},IF(X{r}>0,({pit_expr})+U{r},R{r}),{pit_expr})",
+            ).number_format = NUM
 
             # AB: Số thuế tính thiếu (=MAX(0, Số kiểm tra - Số kê khai))
             ws1.cell(r, 28, f"=MAX(0,AA{r}-Z{r})").number_format = NUM
@@ -937,7 +948,7 @@ def add_quick_test_formulas_051_052(
                 f'IF(M{r}>({self_yr}+L{r}*12*{dep_mo})+1000,"VƯỢT MỨC GTGC",'
                 f'IF(AND({uq_expr},M{r}<{self_yr}),"THIẾU GT BẢN THÂN","Hợp lệ")))',
             )
-            # AD: Cảnh báo rủi ro tổng hợp (kèm chi tiết lý do loại trừ NPT từ sheet 05-3)
+            # AD: Cảnh báo rủi ro tổng hợp (kèm chi tiết lý do loại trừ NPT từ sheet 05-3 và Không đủ ĐK UQ)
             nnt_reasons = (
                 reasons_by_mst.get(norm_c_mst)
                 or reasons_by_name.get(b_txt.upper())
@@ -955,12 +966,14 @@ def add_quick_test_formulas_051_052(
             ws1.cell(
                 r,
                 30,
-                f'=IF(AND(X{r}>0,AB{r}>1000),"{truy_thu_lbl}",'
+                f'=IF(AND({uq_disq_expr},X{r}>0,AB{r}>1000),"TRUY THU NPT & THU HỒI NỘP THỪA (KHÔNG ĐỦ ĐK UQ)",'
+                f'IF(AND({uq_disq_expr},AB{r}>1000),"KHÔNG ĐỦ ĐK UQ (THU HỒI SỐ NỘP THỪA)",'
+                f'IF(AND(X{r}>0,AB{r}>1000),"{truy_thu_lbl}",'
                 f'IF(X{r}>0,"{no_tax_lbl}",'
                 f'IF(AND({uq_expr},ABS(AA{r}-Z{r})>1000),"TÍNH SAI THUẾ (ỦY QUYỀN QT)",'
                 f'IF(AC{r}<>"Hợp lệ",AC{r},'
                 f'IF(AND(H{r}>{self_yr},R{r}=0,AA{r}>0),"RỦI RO: TN CAO CHƯA KHẤU TRỪ",'
-                f'IF(AB{r}>1000,"KHẤU TRỪ / TÍNH THIẾU THUẾ","Hợp lệ"))))))',
+                f'IF(AB{r}>1000,"KHẤU TRỪ / TÍNH THIẾU THUẾ","Hợp lệ"))))))))',
             )
             for cc in range(24, 31):
                 c = ws1.cell(r, cc)

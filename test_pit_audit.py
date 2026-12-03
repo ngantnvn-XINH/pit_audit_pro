@@ -1474,6 +1474,38 @@ class TestPitAuditPro(unittest.TestCase):
             self.assertEqual(recs[0].tnct, 50_000_000.0)
             self.assertEqual(recs[0].thue_kt, 5_000_000.0)
 
+    def test_uq_disqualified_only_and_with_npt_exclusion_formulas(self) -> None:
+        """
+        Khóa cứng công thức trên 05-1 khi KHÔNG ĐỦ ĐK UQ:
+        - Chỉ loại UQ (X=0): Z = T (phải nộp), AA = R (đã khấu trừ), AB = MAX(0, R - T) = U (nộp thừa).
+        - Vừa loại NPT (X>0) vừa loại UQ: Z = T, AA = PIT(Y) + U, AB = MAX(0, AA - Z).
+        """
+        from pit_workflow import add_quick_test_formulas_051_052
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "05-1"
+        ws.cell(4, 1, 1)
+        ws.cell(4, 2, "Nguyen Van Mau")
+        ws.cell(4, 3, "0109000012")
+        ws.cell(4, 6, "[X]")          # Ủy quyền QT
+        ws.cell(4, 8, 200_000_000)    # TNCT
+        ws.cell(4, 13, 132_000_000)   # GTGC
+        ws.cell(4, 17, 68_000_000)    # TNTT
+        ws.cell(4, 18, 10_000_000)    # R: Đã khấu trừ
+        ws.cell(4, 20, 6_000_000)     # T: Tổng phải nộp
+        ws.cell(4, 21, 4_000_000)     # U: Đã nộp thừa
+        ws.cell(4, 32, "KHÔNG ĐỦ ĐK UQ: Có TN 05-1 tại nơi khác")
+
+        add_quick_test_formulas_051_052(wb, tax_year=2024)
+        self.assertIn(",T4,R4)", str(ws["Z4"].value))
+        aa_formula = str(ws["AA4"].value)
+        self.assertIn('ISNUMBER(SEARCH("KHÔNG ĐỦ ĐK UQ",AF4))', aa_formula)
+        self.assertIn("IF(X4>0,(", aa_formula)
+        self.assertIn(")+U4,R4)", aa_formula)
+        self.assertEqual(ws["AB4"].value, "=MAX(0,AA4-Z4)")
+        self.assertIn("KHÔNG ĐỦ ĐK UQ (THU HỒI SỐ NỘP THỪA)", str(ws["AD4"].value))
+
 
 if __name__ == "__main__":
     unittest.main()
