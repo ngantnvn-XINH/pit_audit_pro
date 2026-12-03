@@ -1439,7 +1439,7 @@ class TestPitAuditPro(unittest.TestCase):
 
     def test_multi_income_thue_tncn_column_header_recognized(self) -> None:
         """Khóa cứng: Cột 'Thuế TNCN' cạnh 'Thu nhập chịu thuế TNCN' phải được nhận diện là thuế đã khấu trừ."""
-        from tms_extra_engine import parse_tms_multi_income_files
+        from tms_extra_engine import parse_multi_income_files
 
         with tempfile.TemporaryDirectory() as tmpdir:
             mi_path = os.path.join(tmpdir, "tms_tnnn_thue_tncn.xlsx")
@@ -1468,9 +1468,9 @@ class TestPitAuditPro(unittest.TestCase):
             ])
             wb.save(mi_path)
 
-            recs, years = parse_tms_multi_income_files([mi_path])
-            self.assertEqual(years, {2024})
+            recs = parse_multi_income_files([mi_path])
             self.assertEqual(len(recs), 1)
+            self.assertEqual(recs[0].year, 2024)
             self.assertEqual(recs[0].tnct, 50_000_000.0)
             self.assertEqual(recs[0].thue_kt, 5_000_000.0)
 
