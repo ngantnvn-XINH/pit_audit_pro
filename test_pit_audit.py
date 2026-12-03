@@ -635,7 +635,7 @@ class TestPitAuditPro(unittest.TestCase):
         self.assertEqual(cnt["rows_052"], 1)
         # 05-1: X4 (SUMIF loại trừ NPT từ 05-3), Y4 (TNTT sau loại trừ NPT), Z4 (Số kê khai: UQ->T, K.UQ->R), AA4 (Số kiểm tra 7 bậc), AB4 (Số thuế tính thiếu)
         self.assertIn("SUMIF('05-3'!$C$4:$C$4", str(ws1["X4"].value))
-        self.assertIn("MAX(0,M4-X4+(L4-1)", str(ws1["Y4"].value))
+        self.assertIn("MAX(132000000,M4-X4)+(L4-1)", str(ws1["Y4"].value))
         self.assertIn(",T4,R4)", str(ws1["Z4"].value))
         self.assertIn(",T5,R5)", str(ws1["Z5"].value))
         self.assertIn("60000000", str(ws1["AA4"].value))
@@ -1278,12 +1278,12 @@ class TestPitAuditPro(unittest.TestCase):
             self.assertEqual(stats[2016]["total_diff_months"], 18)
             self.assertEqual(stats[2016]["total_disallowed_amount"], 64_800_000)
 
-            # Trên 05-1 giữ 100% công thức động: X4 (SUMIF từ 05-3!U), Y4 (tham chiếu H4, L4, M4, Q4, X4), AA4 (biểu lũy tiến trên Y4), AB4 (=MAX(0,AA4-Z4))
+            # Trên 05-1 giữ 100% công thức động: X4 (SUMIF từ 05-3!U), Y4 (tính trực tiếp GTGC từ 05-3!S và tham chiếu H4, L4, Q4, AG4), AA4 (biểu lũy tiến trên Y4), AB4 (=MAX(0,AA4-Z4))
             self.assertTrue(str(ws1["X4"].value).startswith("="))
             self.assertIn("SUMIF('05-3'!$C$4:$C$5", str(ws1["X4"].value))
             y4_f = str(ws1["Y4"].value)
             self.assertTrue(y4_f.startswith("="))
-            for col_ref in ("H4", "L4", "M4", "Q4", "X4"):
+            for col_ref in ("H4", "L4", "Q4", "AG4", "'05-3'!$S$4:$S$5"):
                 self.assertIn(col_ref, y4_f)
             self.assertTrue(str(ws1["AA4"].value).startswith("="))
             self.assertEqual(ws1["AB4"].value, "=MAX(0,AA4-Z4)")
@@ -1505,6 +1505,48 @@ class TestPitAuditPro(unittest.TestCase):
         self.assertIn(")+U4,R4)", aa_formula)
         self.assertEqual(ws["AB4"].value, "=MAX(0,AA4-Z4)")
         self.assertIn("KHÔNG ĐỦ ĐK UQ (THU HỒI SỐ NỘP THỪA)", str(ws["AD4"].value))
+
+    def test_non_uq_monthly_average_and_direct_053_npt_deduction(self) -> None:
+        """
+        Khóa cứng 2 nguyên tắc:
+        1. Nhóm Không ủy quyền (F trống): có cột AG (Số tháng thực tế, mặc định 12), tính GTGC theo AG tháng
+           và chia trung bình AG tháng -> biểu tháng -> nhân lại AG tháng trên AA.
+        2. Khi 05-3 đã đối chiếu (S = [DC8], U = [DC10]): Y lấy trực tiếp số tháng NPT hợp lệ trên 05-3!S,
+           KHÔNG trừ ngược M - X (tránh ăn vào giảm trừ bản thân khi đơn vị ghi L NPT nhưng chưa trừ trong M).
+        """
+        from pit_workflow import add_quick_test_formulas_051_052
+
+        wb = openpyxl.Workbook()
+        ws1 = wb.active
+        ws1.title = "05-1"
+        ws1.cell(4, 1, 1)
+        ws1.cell(4, 2, "Tran Van Gia Lap")
+        ws1.cell(4, 3, "0109000022")
+        ws1.cell(4, 6, "")             # Không ủy quyền
+        ws1.cell(4, 8, 200_000_000)    # TNCT 6 tháng
+        ws1.cell(4, 12, 2)             # Ghi 2 NPT nhưng M chỉ trừ bản thân
+        ws1.cell(4, 13, 132_000_000)   # M = 132tr
+        ws1.cell(4, 18, 3_900_000)     # R: Đã khấu trừ
+        ws1.cell(4, 33, 6)             # AG = 6 tháng làm việc thực tế
+
+        ws3 = wb.create_sheet("05-3")
+        ws3.cell(3, 19, "[DC8]")
+        ws3.cell(3, 21, "[DC10]")
+        ws3.cell(4, 2, "Tran Van Gia Lap")
+        ws3.cell(4, 3, "0109000022")
+        ws3.cell(4, 19, 0)             # S4: 0 tháng hợp lệ
+        ws3.cell(4, 21, 105_600_000)   # U4: 24 tháng bị loại
+
+        add_quick_test_formulas_051_052(wb, tax_year=2024)
+        self.assertEqual(ws1["AG4"].value, 6)
+        y4 = str(ws1["Y4"].value)
+        self.assertIn("'05-3'!$S$4:$S$4", y4)
+        self.assertIn("MAX(1,MIN(12,AG4))*11000000", y4)
+        self.assertNotIn("M4-X4", y4)
+
+        aa4 = str(ws1["AA4"].value)
+        self.assertIn("(Y4/MAX(1,MIN(12,AG4)))", aa4)
+        self.assertIn(")*MAX(1,MIN(12,AG4))", aa4)
 
 
 if __name__ == "__main__":

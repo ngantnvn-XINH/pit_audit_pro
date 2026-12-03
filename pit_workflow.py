@@ -24,7 +24,11 @@ from openpyxl.utils import get_column_letter
 from excel_exporter import filter_latest_per_year, write_single_year_tncn_file
 from ledger_payroll_scanner import FlaggedCostEntry, LedgerAuditSummary, scan_accounting_ledgers_by_year
 from npt_tms_engine import TmsNptRow, audit_dependents, parse_tms_npt_file, parse_ym
-from pit_tax_rules import excel_formula_progressive_pit_annual, get_policy_for_year
+from pit_tax_rules import (
+    excel_formula_progressive_pit_annual,
+    excel_formula_progressive_pit_by_months,
+    get_policy_for_year,
+)
 from tax_parser import TaxDeclaration
 from tms_extra_engine import (
     MultiIncomeRecord,
@@ -795,6 +799,7 @@ def add_quick_test_formulas_051_052(
     yr = tax_year or _extract_year_from_wb(wb) or 2024
     policy = get_policy_for_year(yr)
     self_yr = policy.self_deduction_annual
+    self_mo = policy.self_deduction_monthly
     dep_mo = policy.dependent_deduction_monthly
     bracket_lbl = "5 bậc" if yr >= 2026 else "7 bậc"
     last_053 = _find_053_reconciled_last_row(wb)
@@ -858,6 +863,24 @@ def add_quick_test_formulas_051_052(
             c3.border = b_thin
             ws1.column_dimensions[get_column_letter(cc)].width = w
 
+        # Cột AG (33): Số tháng làm việc thực tế (dùng cho nhóm Không ủy quyền chia trung bình tháng)
+        c_ag1 = ws1.cell(1, 33, "THAM SỐ THÁNG (K.UQ)")
+        c_ag1.font = f_hdr
+        c_ag1.fill = fill_hdr
+        c_ag1.alignment = al_c
+        c_ag1.border = b_thin
+        c_ag2 = ws1.cell(2, 33, "Số tháng\nthực tế\n(K.UQ)")
+        c_ag2.font = f_hdr
+        c_ag2.fill = fill_hdr
+        c_ag2.alignment = al_c
+        c_ag2.border = b_thin
+        c_ag3 = ws1.cell(3, 33, "[KT8]")
+        c_ag3.font = f_code
+        c_ag3.fill = fill_code
+        c_ag3.alignment = al_c
+        c_ag3.border = b_thin
+        ws1.column_dimensions[get_column_letter(33)].width = 14
+
         data_rows_1: List[int] = []
         tot_row_1: Optional[int] = None
         for r in range(4, ws1.max_row + 1):
@@ -908,11 +931,37 @@ def add_quick_test_formulas_051_052(
                 npt_excl_formula = 0
             ws1.cell(r, 24, npt_excl_formula).number_format = NUM
 
-            # Y: TN tính thuế kiểm tra (100% công thức động: sửa Số NPT L, sửa TNCT H, sửa GTGC M, sửa TNTT Q hay sửa 05-3 đều nhảy chuẩn xác!)
-            gtgc_valid_expr = (
-                f"IF(M{r}>0,MAX(0,M{r}-X{r}+(L{r}-{orig_l_num})*12*{dep_mo}),"
-                f"IF({uq_expr},MAX(0,(L{r}-{orig_l_num})*12*{dep_mo}),MAX(0,{self_yr}+L{r}*12*{dep_mo}-X{r})))"
-            )
+            # AG (cột 33): Số tháng làm việc thực tế (mặc định 12; cán bộ thuế có thể sửa trực tiếp trên Excel cho nhóm Không UQ)
+            cur_ag = ws1.cell(r, 33).value
+            if cur_ag in (None, ""):
+                ws1.cell(r, 33, 12)
+            c_ag_val = ws1.cell(r, 33)
+            c_ag_val.font = f_reg
+            c_ag_val.alignment = al_c
+            c_ag_val.border = b_thin
+            c_ag_val.fill = fill_short
+
+            # Y: TN tính thuế kiểm tra:
+            # - Tính trực tiếp GTGC hợp lệ = Giảm trừ bản thân (UQ: 12 tháng; K.UQ: AG tháng) + Giảm trừ NPT hợp lệ thực tế (từ 05-3!S),
+            #   KHÔNG trừ ngược M{r} - X{r} để tránh trường hợp đơn vị ghi L NPT nhưng thực tế chưa trừ trong M{r}.
+            n_mo_expr = f"MAX(1,MIN(12,AG{r}))"
+            self_ded_expr = f"IF({uq_expr},{self_yr},{n_mo_expr}*{self_mo})"
+            if last_053 >= 4 and has_full_053_reconcile:
+                npt_valid_mo_expr = (
+                    f'IF(TRIM(C{r})<>"",'
+                    f"SUMIF('05-3'!$C$4:$C${last_053},C{r},'05-3'!$S$4:$S${last_053})"
+                    f"+SUMIFS('05-3'!$S$4:$S${last_053},'05-3'!$C$4:$C${last_053},\"\",'05-3'!$B$4:$B${last_053},B{r}),"
+                    f"SUMIF('05-3'!$B$4:$B${last_053},B{r},'05-3'!$S$4:$S${last_053}))"
+                )
+                gtgc_valid_expr = (
+                    f"({self_ded_expr}+MAX(0,({npt_valid_mo_expr})*{dep_mo}+(L{r}-{orig_l_num})*12*{dep_mo}))"
+                )
+            else:
+                gtgc_valid_expr = (
+                    f"IF({uq_expr},"
+                    f"IF(M{r}>0,IF(X{r}>0,MAX({self_yr},M{r}-X{r})+(L{r}-{orig_l_num})*12*{dep_mo},M{r}+(L{r}-{orig_l_num})*12*{dep_mo}),{self_yr}+MAX(0,L{r}*12*{dep_mo}-X{r})),"
+                    f"({self_ded_expr}+MAX(0,L{r}*{n_mo_expr}*{dep_mo}-X{r})))"
+                )
             tntt_from_h_expr = f"MAX(0,H{r}-J{r}-K{r}-{gtgc_valid_expr}-N{r}-O{r}-P{r})"
             ws1.cell(
                 r,
@@ -924,17 +973,21 @@ def add_quick_test_formulas_051_052(
             ws1.cell(r, 26, f"=IF({uq_expr},T{r},R{r})").number_format = NUM
 
             # AA: Số kiểm tra:
-            # - Mặc định: Thuế TNCN tính lại sau khi đã loại trừ NPT (biểu lũy tiến theo Y)
+            # - Ủy quyền: Biểu lũy tiến năm 12 tháng theo Y
+            # - Không ủy quyền: Chia trung bình AG tháng thực tế -> biểu tháng -> nhân AG tháng thực tế
             # - Nếu KHÔNG ĐỦ ĐK UQ (cột AF):
             #   + Chỉ loại UQ (X=0): lấy cột R (Số thuế đã khấu trừ) -> chênh lệch = số thuế nộp thừa (U)
             #   + Vừa loại NPT (X>0) vừa loại UQ: lấy (Thuế tính lại sau loại NPT) + U (số thuế nộp thừa)
-            pit_recalc = excel_formula_progressive_pit_annual(f"Y{r}", year=yr)
-            pit_expr = pit_recalc[1:] if pit_recalc.startswith("=") else pit_recalc
+            pit_annual = excel_formula_progressive_pit_annual(f"Y{r}", year=yr)
+            pit_monthly = excel_formula_progressive_pit_by_months(f"Y{r}", f"AG{r}", year=yr)
+            pit_annual_expr = pit_annual[1:] if pit_annual.startswith("=") else pit_annual
+            pit_monthly_expr = pit_monthly[1:] if pit_monthly.startswith("=") else pit_monthly
+            pit_by_uq_expr = f"IF({uq_expr},{pit_annual_expr},{pit_monthly_expr})"
             uq_disq_expr = f'ISNUMBER(SEARCH("KHÔNG ĐỦ ĐK UQ",AF{r}))'
             ws1.cell(
                 r,
                 27,
-                f"=IF({uq_disq_expr},IF(X{r}>0,({pit_expr})+U{r},R{r}),{pit_expr})",
+                f"=IF({uq_disq_expr},IF(X{r}>0,({pit_by_uq_expr})+U{r},R{r}),{pit_by_uq_expr})",
             ).number_format = NUM
 
             # AB: Số thuế tính thiếu (=MAX(0, Số kiểm tra - Số kê khai))

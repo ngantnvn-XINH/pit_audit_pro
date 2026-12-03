@@ -134,6 +134,37 @@ def excel_formula_progressive_pit_annual(annual_taxable_cell: str, year: int = 2
     )
 
 
+def excel_formula_progressive_pit_by_months(taxable_cell: str, months_cell: str, year: int = 2024) -> str:
+    """
+    Sinh công thức Excel tính thuế TNCN theo số tháng thực tế (chia trung bình tháng rồi nhân lại số tháng thực tế).
+    Dùng cho nhóm cá nhân Không ủy quyền quyết toán làm việc < 12 tháng (7 bậc <=2025; 5 bậc >=2026).
+    """
+    c = taxable_cell
+    n_mo = f"MAX(1,MIN(12,{months_cell}))"
+    avg = f"({c}/{n_mo})"
+    if year >= 2026:
+        return (
+            f"=IF({c}<=0,0,ROUND(("
+            f"IF({avg}<=10000000,{avg}*0.05,"
+            f"IF({avg}<=30000000,{avg}*0.1-500000,"
+            f"IF({avg}<=60000000,{avg}*0.2-3500000,"
+            f"IF({avg}<=100000000,{avg}*0.3-9500000,"
+            f"{avg}*0.35-14500000))))"
+            f")*{n_mo},0))"
+        )
+    return (
+        f"=IF({c}<=0,0,ROUND(("
+        f"IF({avg}<=5000000,{avg}*0.05,"
+        f"IF({avg}<=10000000,{avg}*0.1-250000,"
+        f"IF({avg}<=18000000,{avg}*0.15-750000,"
+        f"IF({avg}<=32000000,{avg}*0.2-1650000,"
+        f"IF({avg}<=52000000,{avg}*0.25-3250000,"
+        f"IF({avg}<=80000000,{avg}*0.3-5850000,"
+        f"{avg}*0.35-9850000))))))"
+        f")*{n_mo},0))"
+    )
+
+
 def calc_housing_taxable_amount(actual_housing: float, other_taxable_income: float) -> int:
     """
     Tính tiền thuê nhà tính vào TNCT theo Khoản 2 Điều 11 Thông tư 92/2015/TT-BTC:
