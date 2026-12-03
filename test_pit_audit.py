@@ -1615,6 +1615,55 @@ class TestPitAuditPro(unittest.TestCase):
             self.assertEqual(ws3["S4"].value, 4)
             self.assertEqual(ws3["S5"].value, 0)
 
+    def test_non_uq_actual_months_formula_with_partial_npt(self) -> None:
+        """
+        Khóa cứng công thức tính cột AG (Số tháng làm việc thực tế cho nhóm Không ủy quyền):
+        - Có 05-3 đối chiếu: (M - SUMIF('05-3'!$L) * 4.4tr) / 11tr
+          (VD: Làm 10 tháng [110tr] + NPT 5 tháng [22tr] -> M = 132tr -> AG phải ra 10 tháng, không phải 12 hoặc 8.57).
+        - Không có 05-3 đối chiếu: M / (11tr + L * 4.4tr).
+        """
+        from pit_workflow import add_quick_test_formulas_051_052
+
+        # Trường hợp 1: Có sheet 05-3 đã đối chiếu (L=5 tháng NPT, M=132tr -> 10 tháng làm việc thực tế)
+        wb1 = openpyxl.Workbook()
+        ws1 = wb1.active
+        ws1.title = "05-1"
+        ws1.cell(4, 2, "Nguyen Van Gia Lap")
+        ws1.cell(4, 3, "8000000001")
+        ws1.cell(4, 6, "")  # Không ủy quyền
+        ws1.cell(4, 8, 250_000_000)
+        ws1.cell(4, 12, 1)  # Số NPT = 1
+        ws1.cell(4, 13, 132_000_000)  # 10 * 11tr + 5 * 4.4tr
+
+        ws3 = wb1.create_sheet("05-3")
+        ws3.cell(3, 19, "[DC8]")
+        ws3.cell(3, 21, "[DC10]")
+        ws3.cell(4, 2, "Nguyen Van Gia Lap")
+        ws3.cell(4, 3, "8000000001")
+        ws3.cell(4, 12, 5)  # Số tháng NPT gốc trên 05-3
+        ws3.cell(4, 19, 5)
+        ws3.cell(4, 21, 0)
+
+        add_quick_test_formulas_051_052(wb1, tax_year=2024)
+        ag_with_053 = str(ws1["AG4"].value)
+        self.assertIn("SUMIF('05-3'!$C$4:$C$4,C4,'05-3'!$L$4:$L$4)", ag_with_053)
+        self.assertIn("*4400000)/11000000", ag_with_053)
+
+        # Trường hợp 2: Không có sheet 05-3 đối chiếu -> dùng M / (11tr + L * 4.4tr)
+        wb2 = openpyxl.Workbook()
+        ws2_1 = wb2.active
+        ws2_1.title = "05-1"
+        ws2_1.cell(4, 2, "Tran Thi Gia Lap")
+        ws2_1.cell(4, 3, "8000000002")
+        ws2_1.cell(4, 6, "")
+        ws2_1.cell(4, 8, 120_000_000)
+        ws2_1.cell(4, 12, 1)
+        ws2_1.cell(4, 13, 77_000_000)  # 5 tháng * (11tr + 4.4tr)
+
+        add_quick_test_formulas_051_052(wb2, tax_year=2024)
+        ag_no_053 = str(ws2_1["AG4"].value)
+        self.assertIn("M4/(11000000+MAX(0,L4)*4400000)", ag_no_053)
+
 
 if __name__ == "__main__":
     unittest.main()

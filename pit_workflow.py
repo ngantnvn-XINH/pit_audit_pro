@@ -932,10 +932,36 @@ def add_quick_test_formulas_051_052(
                 npt_excl_formula = 0
             ws1.cell(r, 24, npt_excl_formula).number_format = NUM
 
-            # AG (cột 33): Số tháng làm việc thực tế (mặc định 12; cán bộ thuế có thể sửa trực tiếp trên Excel cho nhóm Không UQ)
+            # AG (cột 33): Số tháng làm việc thực tế:
+            # - Nhóm Ủy quyền: 12 tháng.
+            # - Nhóm Không ủy quyền: Tự động suy ra từ Giảm trừ gia cảnh thực tế (M):
+            #   + Nếu có 05-3 đối chiếu: (M - Tổng tháng NPT kê khai trên 05-3 [cột L] * dep_mo) / self_mo
+            #     (xử lý chính xác cả TH làm 10 tháng nhưng NPT chỉ giảm trừ 5 tháng!)
+            #   + Nếu không có 05-3: M / (self_mo + L * dep_mo)
+            #   + Nếu M <= 0: mặc định 12 (cán bộ thuế có thể sửa trực tiếp trên Excel).
             cur_ag = ws1.cell(r, 33).value
             if cur_ag in (None, ""):
-                ws1.cell(r, 33, 12)
+                if last_053 >= 4 and has_full_053_reconcile:
+                    npt_decl_mo_expr = (
+                        f'IF(TRIM(C{r})<>"",'
+                        f"SUMIF('05-3'!$C$4:$C${last_053},C{r},'05-3'!$L$4:$L${last_053})"
+                        f"+SUMIFS('05-3'!$L$4:$L${last_053},'05-3'!$C$4:$C${last_053},\"\",'05-3'!$B$4:$B${last_053},B{r}),"
+                        f"SUMIF('05-3'!$B$4:$B${last_053},B{r},'05-3'!$L$4:$L${last_053}))"
+                    )
+                    ag_formula = (
+                        f"=IF({uq_expr},12,"
+                        f"IF(M{r}<=0,12,"
+                        f"MAX(1,MIN(12,ROUND(IF(M{r}>=({npt_decl_mo_expr})*{dep_mo},"
+                        f"(M{r}-({npt_decl_mo_expr})*{dep_mo})/{self_mo},"
+                        f"M{r}/({self_mo}+MAX(0,L{r})*{dep_mo})),0)))))"
+                    )
+                else:
+                    ag_formula = (
+                        f"=IF({uq_expr},12,"
+                        f"IF(M{r}<=0,12,"
+                        f"MAX(1,MIN(12,ROUND(M{r}/({self_mo}+MAX(0,L{r})*{dep_mo}),0)))))"
+                    )
+                ws1.cell(r, 33, ag_formula)
             c_ag_val = ws1.cell(r, 33)
             c_ag_val.font = f_reg
             c_ag_val.alignment = al_c
