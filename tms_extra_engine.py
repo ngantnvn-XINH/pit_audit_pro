@@ -548,6 +548,7 @@ class NptDirectoryRecord:
     ngay_bd: Optional[datetime.date]
     ngay_kt: Optional[datetime.date]
     source_file: str
+    is_incomplete_close: bool = False
 
 
 def _looks_like_hkd(loai_nnt: str, trang_thai: str, raw_line: str) -> bool:
@@ -561,7 +562,25 @@ def _looks_like_hkd(loai_nnt: str, trang_thai: str, raw_line: str) -> bool:
     return any(k in txt for k in hkd_keys)
 
 
+def _looks_like_incomplete_close(trang_thai: str) -> bool:
+    tl = trang_thai.lower()
+    return any(
+        k in tl
+        for k in (
+            "chưa hoàn thành",
+            "chua hoan thanh",
+            "chờ đóng",
+            "cho dong",
+            "đang làm thủ tục",
+            "mã 03",
+            "03 -",
+        )
+    )
+
+
 def _looks_like_inactive(trang_thai: str) -> bool:
+    if _looks_like_incomplete_close(trang_thai):
+        return False
     tl = trang_thai.lower()
     return any(k in tl for k in ("đã đóng", "ngừng hoạt động", "chấm dứt", "giải thể", "hủy", "mã 01", "01 -"))
 
@@ -607,7 +626,7 @@ def parse_npt_directory_files(paths: Sequence[str]) -> List[NptDirectoryRecord]:
                             cmap.setdefault("trang_thai", ci)
                         elif any(k in h for k in ("ngày cấp", "ngày bắt đầu", "ngày hoạt động", "từ ngày", "ngày tạo")):
                             cmap.setdefault("ngay_bd", ci)
-                        elif any(k in h for k in ("ngày đóng", "ngày chấm dứt", "ngày ngừng", "đến ngày")):
+                        elif any(k in h for k in ("ngày đóng", "ngày chấm dứt", "ngày ngừng", "đến ngày", "ngày khóa", "ngày hết hiệu lực", "ngày thay đổi")):
                             cmap.setdefault("ngay_kt", ci)
                     break
 
@@ -630,6 +649,7 @@ def parse_npt_directory_files(paths: Sequence[str]) -> List[NptDirectoryRecord]:
                 ngay_bd = _parse_date_any(_g(row, "ngay_bd"))
                 ngay_kt = _parse_date_any(_g(row, "ngay_kt"))
                 is_hkd = _looks_like_hkd(loai, tt, raw_line)
+                is_inc_close = _looks_like_incomplete_close(tt)
                 is_active = not _looks_like_inactive(tt)
                 records.append(
                     NptDirectoryRecord(
@@ -643,9 +663,76 @@ def parse_npt_directory_files(paths: Sequence[str]) -> List[NptDirectoryRecord]:
                         ngay_bd=ngay_bd,
                         ngay_kt=ngay_kt,
                         source_file=f"{os.path.basename(fp)}[{sname}]",
+                        is_incomplete_close=is_inc_close,
                     )
                 )
     return records
+
+
+def evaluate_npt_hkd_in_period(
+    mst_npt: str,
+    so_gt: str,
+    decl_from: Optional[Tuple[int, int]],
+    decl_to: Optional[Tuple[int, int]],
+    dir_records: Sequence[NptDirectoryRecord],
+) -> Tuple[bool, int, str]:
+    """
+    Kiểm tra NPT có phải là Hộ kinh doanh hoạt động trong khoảng thời gian giảm trừ [decl_from..decl_to].
+    Trả về (is_violation, excluded_months, message):
+    - excluded_months = -1 nếu phải loại 100% (chưa hoàn thành đóng MST, hoặc không xác định được ngày đóng/kỳ ĐK).
+    - excluded_months > 0 nếu chỉ loại đúng số tháng HKD hoạt động giao thoa (VD: đóng mã 08/2017 -> loại 8 tháng 01-08/2017, giữ 09-12/2017).
+    """
+    m_npt = clean_mst(mst_npt)
+    g_npt = _clean_id(so_gt)
+    has_valid_doc = bool(g_npt and len(re.sub(r"\W", "", g_npt)) >= 8)
+    if not m_npt and not has_valid_doc:
+        return False, 0, "Không có MST NPT (không đối chiếu được)"
+    d_start = ym_idx(decl_from) if decl_from else None
+    d_end = ym_idx(decl_to) if decl_to else None
+
+    for rec in dir_records:
+        if not rec.is_hkd:
+            continue
+        if not ((m_npt and rec.mst == m_npt) or (has_valid_doc and rec.cccd == g_npt)):
+            continue
+
+        # 1. Chưa hoàn thành thủ tục đóng MST -> luôn không hợp lệ (loại 100%)
+        if rec.is_incomplete_close:
+            st_info = rec.trang_thai or "Chưa hoàn thành thủ tục đóng MST"
+            return True, -1, f"KHÔNG HỢP LỆ: NPT LÀ HKD ({st_info})"
+
+        # 2. Đã đóng MST nhưng không rõ ngày đóng -> cảnh báo kiểm tra ngày ngừng, loại 100%
+        hkd_s = ym_idx((rec.ngay_bd.year, rec.ngay_bd.month)) if rec.ngay_bd else None
+        hkd_e = ym_idx((rec.ngay_kt.year, rec.ngay_kt.month)) if rec.ngay_kt else None
+        if not rec.is_active and hkd_e is None:
+            return True, -1, f"CẦN KT: NPT từng là HKD ({rec.trang_thai or 'đã đóng'}) - KT ngày ngừng HĐ"
+
+        # 3. Tính chính xác số tháng giao thoa giữa [d_start..d_end] và [hkd_s..hkd_e]
+        if d_start is not None and d_end is not None:
+            if hkd_s is not None and hkd_s > d_end:
+                continue
+            if hkd_e is not None and hkd_e < d_start:
+                continue
+            ov_s = max(d_start, hkd_s) if hkd_s is not None else d_start
+            ov_e = min(d_end, hkd_e) if hkd_e is not None else d_end
+            if ov_s <= ov_e:
+                excl_mo = ov_e - ov_s + 1
+                total_mo = d_end - d_start + 1
+                st_info = rec.trang_thai or "Đang hoạt động"
+                if excl_mo < total_mo and hkd_e is not None and rec.ngay_kt is not None:
+                    return (
+                        True,
+                        excl_mo,
+                        f"LOẠI {excl_mo}/{total_mo} THÁNG: NPT là HKD đến {rec.ngay_kt:%m/%Y} ({st_info})",
+                    )
+                return True, -1, f"KHÔNG HỢP LỆ: NPT LÀ HỘ KINH DOANH ({st_info})"
+        else:
+            st_info = rec.trang_thai or "Đang hoạt động"
+            return True, -1, f"KHÔNG HỢP LỆ: NPT LÀ HỘ KINH DOANH ({st_info})"
+
+    if not m_npt:
+        return False, 0, "Không có MST NPT (không đối chiếu được)"
+    return False, 0, "Hợp lệ"
 
 
 def check_npt_hkd_in_period(
@@ -655,41 +742,9 @@ def check_npt_hkd_in_period(
     decl_to: Optional[Tuple[int, int]],
     dir_records: Sequence[NptDirectoryRecord],
 ) -> Tuple[bool, str]:
-    """
-    Kiểm tra NPT có phải là Hộ kinh doanh hoạt động trong khoảng thời gian giảm trừ [decl_from..decl_to] hay không.
-    Trả về (is_violation, message).
-    """
-    m_npt = clean_mst(mst_npt)
-    g_npt = _clean_id(so_gt)
-    has_valid_doc = bool(g_npt and len(re.sub(r"\W", "", g_npt)) >= 8)
-    if not m_npt and not has_valid_doc:
-        return False, "Không có MST NPT (không đối chiếu được)"
-    d_start = ym_idx(decl_from) if decl_from else None
-    d_end = ym_idx(decl_to) if decl_to else None
-
-    for rec in dir_records:
-        if not rec.is_hkd:
-            continue
-        if not ((m_npt and rec.mst == m_npt) or (has_valid_doc and rec.cccd == g_npt)):
-            continue
-        # Kiểm tra giao thoa thời gian hoạt động HKD với khoảng giảm trừ
-        hkd_s = ym_idx((rec.ngay_bd.year, rec.ngay_bd.month)) if rec.ngay_bd else None
-        hkd_e = ym_idx((rec.ngay_kt.year, rec.ngay_kt.month)) if rec.ngay_kt else None
-        if not rec.is_active and hkd_e is None:
-            # Đã đóng mà không rõ ngày đóng -> vẫn cảnh báo cần kiểm tra ngày đóng
-            return True, f"CẦN KT: NPT từng là HKD ({rec.trang_thai or 'đã đóng'}) - KT ngày ngừng HĐ"
-        overlaps = True
-        if d_start is not None and d_end is not None:
-            if hkd_s is not None and hkd_s > d_end:
-                overlaps = False
-            if hkd_e is not None and hkd_e < d_start:
-                overlaps = False
-        if overlaps:
-            st_info = rec.trang_thai or "Đang hoạt động"
-            return True, f"KHÔNG HỢP LỆ: NPT LÀ HỘ KINH DOANH ({st_info})"
-    if not m_npt:
-        return False, "Không có MST NPT (không đối chiếu được)"
-    return False, "Hợp lệ"
+    """Wrapper giữ tương thích ngược: trả về (is_violation, message)."""
+    is_err, _, msg = evaluate_npt_hkd_in_period(mst_npt, so_gt, decl_from, decl_to, dir_records)
+    return is_err, msg
 
 
 # =============================================================================

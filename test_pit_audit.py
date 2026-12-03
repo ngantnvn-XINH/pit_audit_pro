@@ -1548,6 +1548,73 @@ class TestPitAuditPro(unittest.TestCase):
         self.assertIn("(Y4/MAX(1,MIN(12,AG4)))", aa4)
         self.assertIn(")*MAX(1,MIN(12,AG4))", aa4)
 
+    def test_npt_hkd_partial_year_closure_and_incomplete_close(self) -> None:
+        """
+        Khóa cứng nghiệp vụ NPT là Hộ kinh doanh:
+        1. HKD thành lập 01/2017, đã đóng mã tháng 08/2017:
+           - Năm 2017 (01-12/2017): loại 8 tháng (01-08/2017), giữ 4 tháng hợp lệ (09-12/2017 -> S=4).
+           - Năm 2018 (01-12/2018): không giao thoa -> Hợp lệ (0 tháng bị loại).
+        2. HKD chưa hoàn thành thủ tục đóng MST -> luôn không hợp lệ (loại 100%, S=0).
+        """
+        from tms_extra_engine import evaluate_npt_hkd_in_period, parse_npt_directory_files
+        from pit_workflow import apply_extra_tms_checks
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dir_path = os.path.join(tmpdir, "danh_ba_hkd.xlsx")
+            wb_d = openpyxl.Workbook()
+            ws_d = wb_d.active
+            ws_d.append(["MST", "Họ tên", "Loại NNT", "Trạng thái", "Ngày cấp", "Ngày đóng"])
+            ws_d.append(["0109000031", "NPT Dong Ma 082017", "Hộ kinh doanh", "Đã đóng MST", "2017-01-05", "2017-08-20"])
+            ws_d.append(["0109000032", "NPT Chua Hoan Thanh", "Hộ kinh doanh", "NNT ngừng hoạt động nhưng chưa hoàn thành thủ tục đóng MST", "2016-03-01", "2017-06-01"])
+            wb_d.save(dir_path)
+
+            recs = parse_npt_directory_files([dir_path])
+            self.assertEqual(len(recs), 2)
+
+            # Kiểm tra năm 2017: đóng mã 08/2017 -> loại 8/12 tháng
+            err17, ex17, msg17 = evaluate_npt_hkd_in_period("0109000031", "", (2017, 1), (2017, 12), recs)
+            self.assertTrue(err17)
+            self.assertEqual(ex17, 8)
+            self.assertIn("LOẠI 8/12 THÁNG", msg17)
+
+            # Kiểm tra năm 2018: đã đóng trước 2018 -> Hợp lệ
+            err18, ex18, _ = evaluate_npt_hkd_in_period("0109000031", "", (2018, 1), (2018, 12), recs)
+            self.assertFalse(err18)
+            self.assertEqual(ex18, 0)
+
+            # Kiểm tra HKD chưa hoàn thành thủ tục đóng MST ở năm 2018 -> vẫn loại 100% (-1)
+            err_inc, ex_inc, msg_inc = evaluate_npt_hkd_in_period("0109000032", "", (2018, 1), (2018, 12), recs)
+            self.assertTrue(err_inc)
+            self.assertEqual(ex_inc, -1)
+            self.assertIn("KHÔNG HỢP LỆ", msg_inc)
+
+            # Kiểm tra tích hợp lên sheet 05-3 năm 2017: S4 từ 12 -> 4 tháng (giữ 09-12/2017), S5 -> 0
+            wb = openpyxl.Workbook()
+            ws1 = wb.active
+            ws1.title = "05-1"
+            ws3 = wb.create_sheet("05-3")
+            ws3.cell(3, 19, "[DC8]")
+            ws3.cell(3, 20, "[DC9]")
+            ws3.cell(4, 2, "NLD 1")
+            ws3.cell(4, 4, "NPT Dong Ma 082017")
+            ws3.cell(4, 6, "0109000031")
+            ws3.cell(4, 10, "01/2017")
+            ws3.cell(4, 11, "12/2017")
+            ws3.cell(4, 12, 12)
+            ws3.cell(4, 19, 12)
+
+            ws3.cell(5, 2, "NLD 2")
+            ws3.cell(5, 4, "NPT Chua Hoan Thanh")
+            ws3.cell(5, 6, "0109000032")
+            ws3.cell(5, 10, "01/2017")
+            ws3.cell(5, 11, "12/2017")
+            ws3.cell(5, 12, 12)
+            ws3.cell(5, 19, 12)
+
+            apply_extra_tms_checks(wb, 2017, "0109000099", npt_dir_records=recs)
+            self.assertEqual(ws3["S4"].value, 4)
+            self.assertEqual(ws3["S5"].value, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

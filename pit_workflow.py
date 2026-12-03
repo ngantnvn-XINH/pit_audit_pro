@@ -37,6 +37,7 @@ from tms_extra_engine import (
     check_npt_hkd_in_period,
     check_npt_income_threshold,
     evaluate_multi_income_for_person,
+    evaluate_npt_hkd_in_period,
     parse_multi_income_files,
     parse_npt_directory_files,
     parse_npt_income_files,
@@ -1597,8 +1598,11 @@ def apply_extra_tms_checks(
             d_to = parse_ym(_clean_text(ws3.cell(r, 11).value))
 
             # Cột W (23): Danh bạ NPT / HKD
+            hkd_excl_months = 0
             if npt_dir_records:
-                is_hkd_err, hkd_msg = check_npt_hkd_in_period(mst_npt, so_gt, d_from, d_to, npt_dir_records)
+                is_hkd_err, hkd_excl_months, hkd_msg = evaluate_npt_hkd_in_period(
+                    mst_npt, so_gt, d_from, d_to, npt_dir_records
+                )
             else:
                 is_hkd_err, hkd_msg = False, "(Chưa nạp Danh bạ NPT)"
             c_hkd = ws3.cell(r, 23, hkd_msg)
@@ -1626,9 +1630,19 @@ def apply_extra_tms_checks(
             elif npt_income_records:
                 c_inc.fill = fill_warn if not mst_npt else fill_ok
 
-            # Nếu NPT vi phạm Hộ kinh doanh hoặc Thu nhập vượt ngưỡng (hoặc không có MST NPT) -> số tháng hợp lệ S=0, loại trừ toàn bộ số tháng L trên 05-3
+            # Nếu NPT vi phạm Thu nhập vượt ngưỡng hoặc không có MST NPT -> S = 0.
+            # Nếu vi phạm HKD: nếu có số tháng giao thoa cụ thể (>0) -> trừ đúng số tháng đó khỏi S (VD: đóng mã 08/2017 -> loại 8, giữ 4 tháng 09-12/2017);
+            # nếu chưa hoàn thành đóng MST hoặc không rõ ngày đóng (hkd_excl_months < 0) -> S = 0.
             if (is_hkd_err or is_inc_err or not mst_npt) and _clean_text(ws3.cell(3, 20).value) == "[DC9]":
-                ws3.cell(r, 19, 0)
+                if is_inc_err or not mst_npt or hkd_excl_months < 0:
+                    new_valid_mo = 0
+                else:
+                    try:
+                        cur_valid_mo = int(float(ws3.cell(r, 19).value or 0))
+                    except (ValueError, TypeError):
+                        cur_valid_mo = 0
+                    new_valid_mo = max(0, cur_valid_mo - hkd_excl_months)
+                ws3.cell(r, 19, new_valid_mo)
                 ws3.cell(r, 20, f"=MAX(0,L{r}-S{r})")
                 ws3.cell(r, 19).fill = fill_err
                 ws3.cell(r, 20).fill = fill_err
