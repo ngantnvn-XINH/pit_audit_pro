@@ -1437,6 +1437,43 @@ class TestPitAuditPro(unittest.TestCase):
             self.assertIn("QUỸ KTPL GIẢM", str(ws.cell(r_322, 6).value))
             self.assertIn("LN CHƯA PP GIẢM", str(ws.cell(r_421, 6).value))
 
+    def test_multi_income_thue_tncn_column_header_recognized(self) -> None:
+        """Khóa cứng: Cột 'Thuế TNCN' cạnh 'Thu nhập chịu thuế TNCN' phải được nhận diện là thuế đã khấu trừ."""
+        from tms_extra_engine import parse_tms_multi_income_files
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            mi_path = os.path.join(tmpdir, "tms_tnnn_thue_tncn.xlsx")
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "05-2"
+            ws.append([
+                "STT",
+                "MST cá nhân",
+                "Họ và tên",
+                "MST tổ chức chi trả",
+                "Loại bảng kê",
+                "Năm",
+                "Thu nhập chịu thuế TNCN",
+                "Thuế TNCN",
+            ])
+            ws.append([
+                1,
+                "0109000011",
+                "Nguyen Van Gia Lap",
+                "0109000099",
+                "05-2/BK-QTT-TNCN",
+                2024,
+                50_000_000,
+                5_000_000,
+            ])
+            wb.save(mi_path)
+
+            recs, years = parse_tms_multi_income_files([mi_path])
+            self.assertEqual(years, {2024})
+            self.assertEqual(len(recs), 1)
+            self.assertEqual(recs[0].tnct, 50_000_000.0)
+            self.assertEqual(recs[0].thue_kt, 5_000_000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

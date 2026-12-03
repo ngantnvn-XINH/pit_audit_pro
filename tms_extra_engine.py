@@ -354,9 +354,12 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                                 best_tnct_score = tnct_sc
                                 cmap["tnct"] = ci
 
-                        # 2. Cột Tổng số thuế TNCN đã khấu trừ (hỗ trợ cả mẫu TMS 43 cột có 2 cột trùng tên ở col 23 & col 31)
+                        # 2. Cột Tổng số thuế TNCN đã khấu trừ (hỗ trợ cả mẫu TMS 43 cột có 2 cột trùng tên ở col 23 & col 31, và cột 'Thuế TNCN')
                         if len(h) <= 65 and not any(
-                            x in h for x in ("thu nhập", "tnct", "điều chuyển", "stt", "thứ tự", "năm", "ngày", "cqt", "mst", "tên")
+                            x in h for x in (
+                                "thu nhập", "tnct", "điều chuyển", "stt", "thứ tự", "năm", "ngày",
+                                "cqt", "mst", "tên", "tính thuế", "giảm trừ", "miễn thuế",
+                            )
                         ):
                             kt_sc = -1
                             if any(k in h for k in ("tổng số thuế tncn đã khấu trừ", "tổng thuế tncn đã khấu trừ", "tổng số thuế đã khấu trừ", "tổng thuế đã khấu trừ")):
@@ -365,6 +368,8 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                                 kt_sc = 80
                             elif any(k in h for k in ("số thuế khấu trừ", "thuế khấu trừ", "số thuế kt")):
                                 kt_sc = 50
+                            elif any(k in h for k in ("số thuế tncn", "thuế tncn", "thue tncn", "số thuế đã nộp", "thuế đã nộp")):
+                                kt_sc = 40
                             if kt_sc > 0:
                                 thue_kt_cols.append((kt_sc, ci))
 
