@@ -1697,6 +1697,11 @@ class TestPitAuditPro(unittest.TestCase):
         self.assertIn("AG4<=3,O4=0", aa4)
         self.assertIn("ROUND(MAX(0,H4-J4-K4)*0.1,0)", aa4)
         self.assertIn("TẠM TRÍCH 10% (HĐ <= 3 THÁNG KHÔNG ĐÓNG BH)", str(ws1["AD4"].value))
+        # Khóa cứng cân bằng dấu ngoặc () cho toàn bộ công thức trên 05-1 và 05-2
+        for col_f in (ws1["X4"].value, ws1["Y4"].value, ws1["Z4"].value, ws1["AA4"].value, ws1["AB4"].value, ws1["AC4"].value, ws1["AD4"].value, ws2["O4"].value):
+            s_f = str(col_f)
+            if s_f.startswith("="):
+                self.assertEqual(s_f.count("("), s_f.count(")"), f"Mất cân bằng ngoặc trong công thức: {s_f}")
         self.assertEqual(ws2["O4"].value, "=IF(AND(M4=0.1,G4<2000000),0,ROUND(MAX(0,G4-I4-J4)*M4,0))")
 
 

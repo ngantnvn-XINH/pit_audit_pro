@@ -1056,7 +1056,7 @@ def add_quick_test_formulas_051_052(
                 f'IF(AND({uq_expr},ABS(AA{r}-Z{r})>1000),"TÍNH SAI THUẾ (ỦY QUYỀN QT)",'
                 f'IF(AC{r}<>"Hợp lệ",AC{r},'
                 f'IF(AND(H{r}>{self_yr},R{r}=0,AA{r}>0),"RỦI RO: TN CAO CHƯA KHẤU TRỪ",'
-                f'IF(AB{r}>1000,"KHẤU TRỪ / TÍNH THIẾU THUẾ","Hợp lệ"))))))))',
+                f'IF(AB{r}>1000,"KHẤU TRỪ / TÍNH THIẾU THUẾ","Hợp lệ")))))))))',
             )
             for cc in range(24, 31):
                 c = ws1.cell(r, cc)
