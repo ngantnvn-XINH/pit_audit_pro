@@ -1009,7 +1009,9 @@ def add_quick_test_formulas_051_052(
             pit_monthly = excel_formula_progressive_pit_by_months(f"Y{r}", f"AG{r}", year=yr)
             pit_annual_expr = pit_annual[1:] if pit_annual.startswith("=") else pit_annual
             pit_monthly_expr = pit_monthly[1:] if pit_monthly.startswith("=") else pit_monthly
-            pit_by_uq_expr = f"IF({uq_expr},{pit_annual_expr},{pit_monthly_expr})"
+            temp_10_cond = f"AND(NOT({uq_expr}),AG{r}<=3,O{r}=0)"
+            temp_10_expr = f"IF(H{r}>=2000000,ROUND(MAX(0,H{r}-J{r}-K{r})*0.1,0),0)"
+            pit_by_uq_expr = f"IF({uq_expr},{pit_annual_expr},IF({temp_10_cond},{temp_10_expr},{pit_monthly_expr}))"
             uq_disq_expr = f'ISNUMBER(SEARCH("KHÔNG ĐỦ ĐK UQ",AF{r}))'
             ws1.cell(
                 r,
@@ -1048,6 +1050,7 @@ def add_quick_test_formulas_051_052(
                 30,
                 f'=IF(AND({uq_disq_expr},X{r}>0,AB{r}>1000),"TRUY THU NPT & THU HỒI NỘP THỪA (KHÔNG ĐỦ ĐK UQ)",'
                 f'IF(AND({uq_disq_expr},AB{r}>1000),"KHÔNG ĐỦ ĐK UQ (THU HỒI SỐ NỘP THỪA)",'
+                f'IF(AND({temp_10_cond},AB{r}>1000),"TẠM TRÍCH 10% (HĐ <= 3 THÁNG KHÔNG ĐÓNG BH)",'
                 f'IF(AND(X{r}>0,AB{r}>1000),"{truy_thu_lbl}",'
                 f'IF(X{r}>0,"{no_tax_lbl}",'
                 f'IF(AND({uq_expr},ABS(AA{r}-Z{r})>1000),"TÍNH SAI THUẾ (ỦY QUYỀN QT)",'
@@ -1138,8 +1141,12 @@ def add_quick_test_formulas_051_052(
             ws2.cell(r, 13, f"=IF({nr_expr},0.2,0.1)").number_format = "0%"
             # N: Số kê khai (lấy cột K Số thuế đã khấu trừ)
             ws2.cell(r, 14, f"=K{r}").number_format = NUM
-            # O: Số kiểm tra (Thuế phải khấu trừ)
-            ws2.cell(r, 15, f"=ROUND(MAX(0,G{r}-I{r}-J{r})*M{r},0)").number_format = NUM
+            # O: Số kiểm tra (Thuế phải khấu trừ: cư trú dưới 2tr không trích 10%)
+            ws2.cell(
+                r,
+                15,
+                f"=IF(AND(M{r}=0.1,G{r}<2000000),0,ROUND(MAX(0,G{r}-I{r}-J{r})*M{r},0))",
+            ).number_format = NUM
             # P: Số thuế tính thiếu (=MAX(0, Số kiểm tra - Số kê khai))
             ws2.cell(r, 16, f"=MAX(0,O{r}-N{r})").number_format = NUM
             # Q: Cảnh báo rủi ro

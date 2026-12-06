@@ -643,7 +643,7 @@ class TestPitAuditPro(unittest.TestCase):
         self.assertEqual(ws1["AB6"].value, "=SUM(AB4:AB5)")
         # 05-2: M4 (10%/20%), N4 (Số kê khai = K4), O4 (Số kiểm tra), P4 (Số thuế tính thiếu), Q4 (Cảnh báo)
         self.assertEqual(ws2["N4"].value, "=K4")
-        self.assertEqual(ws2["O4"].value, "=ROUND(MAX(0,G4-I4-J4)*M4,0)")
+        self.assertEqual(ws2["O4"].value, "=IF(AND(M4=0.1,G4<2000000),0,ROUND(MAX(0,G4-I4-J4)*M4,0))")
         self.assertEqual(ws2["P4"].value, "=MAX(0,O4-N4)")
         self.assertIn("CHƯA CÓ MST", str(ws2["Q4"].value))
         self.assertEqual(ws2["P5"].value, "=SUM(P4:P4)")
@@ -1663,6 +1663,41 @@ class TestPitAuditPro(unittest.TestCase):
         add_quick_test_formulas_051_052(wb2, tax_year=2024)
         ag_no_053 = str(ws2_1["AG4"].value)
         self.assertIn("M4/(11000000+MAX(0,L4)*4400000)", ag_no_053)
+
+    def test_051_le_3_months_no_bh_10pct_and_052_under_2m_0pct(self) -> None:
+        """
+        Khóa cứng:
+        - 05-1: Thu nhập <= 3 tháng (AG <= 3) không đóng bảo hiểm (O = 0) & Không UQ -> tạm trích 10% (nếu TNCT >= 2tr).
+        - 05-2: Cá nhân cư trú (M = 10%) thu nhập dưới 2tr (G < 2,000,000) -> không trích 10% (O = 0).
+        """
+        from pit_workflow import add_quick_test_formulas_051_052
+
+        wb = openpyxl.Workbook()
+        ws1 = wb.active
+        ws1.title = "05-1"
+        ws1.cell(4, 1, 1)
+        ws1.cell(4, 2, "Nhan Vien Thu Viec")
+        ws1.cell(4, 3, "0109000041")
+        ws1.cell(4, 6, "")             # Không UQ
+        ws1.cell(4, 8, 15_000_000)     # TNCT 3 tháng
+        ws1.cell(4, 15, 0)             # O4: Không đóng BH
+        ws1.cell(4, 18, 0)             # R4: Chưa khấu trừ
+        ws1.cell(4, 33, 3)             # AG4: 3 tháng (<= 3)
+
+        ws2 = wb.create_sheet("05-2")
+        ws2.cell(4, 1, 1)
+        ws2.cell(4, 2, "CTV Duoi 2tr")
+        ws2.cell(4, 3, "0109000042")
+        ws2.cell(4, 6, "")             # Cư trú
+        ws2.cell(4, 7, 1_500_000)      # G4 < 2tr
+        ws2.cell(4, 11, 0)
+
+        add_quick_test_formulas_051_052(wb, tax_year=2024)
+        aa4 = str(ws1["AA4"].value)
+        self.assertIn("AG4<=3,O4=0", aa4)
+        self.assertIn("ROUND(MAX(0,H4-J4-K4)*0.1,0)", aa4)
+        self.assertIn("TẠM TRÍCH 10% (HĐ <= 3 THÁNG KHÔNG ĐÓNG BH)", str(ws1["AD4"].value))
+        self.assertEqual(ws2["O4"].value, "=IF(AND(M4=0.1,G4<2000000),0,ROUND(MAX(0,G4-I4-J4)*M4,0))")
 
 
 if __name__ == "__main__":
