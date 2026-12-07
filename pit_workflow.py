@@ -851,6 +851,17 @@ def add_quick_test_formulas_051_052(
             (30, "Cảnh báo rủi ro & Lý do loại trừ\n(05-1)", "[KT7]", 54),
         ]
         reasons_by_mst, reasons_by_name = _collect_053_exclusion_reasons(wb)
+        present_053_msts = set()
+        present_053_names = set()
+        if last_053 >= 4 and "05-3" in wb.sheetnames:
+            ws3_ref = wb["05-3"]
+            for r3 in range(4, last_053 + 1):
+                m3 = clean_mst(ws3_ref.cell(r3, 3).value)
+                n3 = _clean_text(ws3_ref.cell(r3, 2).value).upper()
+                if m3:
+                    present_053_msts.add(m3)
+                if n3:
+                    present_053_names.add(n3)
         for cc, title, code, w in defs_051:
             c2 = ws1.cell(2, cc, title)
             c2.font = f_hdr
@@ -911,21 +922,39 @@ def add_quick_test_formulas_051_052(
                 orig_q_num = 0
 
             # X: Giảm trừ NPT loại trừ liên kết công thức động 100% từ cột U sheet '05-3'
-            # (Khi DN giải trình được NPT -> sửa Số tháng hợp lệ S trên 05-3 hoặc sửa X trên 05-1 -> toàn bộ thuế nhảy lại tức thì!)
+            # - Nếu NLĐ có trên 05-3: lấy SUMIF('05-3'!$U) (tự động nhảy khi DN giải trình được NPT).
+            # - Nếu NLĐ KHÔNG tìm thấy trên 05-3 nhưng trên 05-1 có kê giảm trừ NPT (M > GT bản thân hoặc L > 0):
+            #   tự động loại 100% phần giảm trừ NPT đó!
+            n_mo_expr = f"MAX(1,MIN(12,AG{r}))"
+            self_ded_expr = f"IF({uq_expr},{self_yr},{n_mo_expr}*{self_mo})"
             if last_053 >= 4:
+                missing_053_excl = f"IF(M{r}>0,MAX(0,M{r}-({self_ded_expr})),IF(L{r}>0,L{r}*{n_mo_expr}*{dep_mo},0))"
                 if has_full_053_reconcile:
-                    npt_excl_formula: Any = (
-                        f'=IF(TRIM(C{r})<>"",'
+                    cnt_053_expr = (
+                        f'IF(TRIM(C{r})<>"",'
+                        f"COUNTIF('05-3'!$C$4:$C${last_053},C{r})"
+                        f"+COUNTIFS('05-3'!$C$4:$C${last_053},\"\",'05-3'!$B$4:$B${last_053},B{r}),"
+                        f"COUNTIF('05-3'!$B$4:$B${last_053},B{r}))"
+                    )
+                    sum_u_expr = (
+                        f'IF(TRIM(C{r})<>"",'
                         f"SUMIF('05-3'!$C$4:$C${last_053},C{r},'05-3'!$U$4:$U${last_053})"
                         f"+SUMIFS('05-3'!$U$4:$U${last_053},'05-3'!$C$4:$C${last_053},\"\",'05-3'!$B$4:$B${last_053},B{r}),"
                         f"SUMIF('05-3'!$B$4:$B${last_053},B{r},'05-3'!$U$4:$U${last_053}))"
                     )
+                    npt_excl_formula: Any = f"=IF(({cnt_053_expr})>0,{sum_u_expr},{missing_053_excl})"
                 else:
-                    npt_excl_formula = (
-                        f'=IF(TRIM(C{r})<>"",'
+                    cnt_053_expr = (
+                        f'IF(TRIM(C{r})<>"",'
+                        f"COUNTIF('05-3'!$C$4:$C${last_053},C{r}),"
+                        f"COUNTIF('05-3'!$B$4:$B${last_053},B{r}))"
+                    )
+                    sum_u_expr = (
+                        f'IF(TRIM(C{r})<>"",'
                         f"SUMIF('05-3'!$C$4:$C${last_053},C{r},'05-3'!$U$4:$U${last_053}),"
                         f"SUMIF('05-3'!$B$4:$B${last_053},B{r},'05-3'!$U$4:$U${last_053}))"
                     )
+                    npt_excl_formula = f"=IF(({cnt_053_expr})>0,{sum_u_expr},{missing_053_excl})"
             elif has_full_053_reconcile and has_tms_sheet:
                 npt_excl_formula = f"=IF(M{r}>0,MAX(0,M{r}-{self_yr}),L{r}*12*{dep_mo})"
             else:
@@ -971,8 +1000,6 @@ def add_quick_test_formulas_051_052(
             # Y: TN tính thuế kiểm tra:
             # - Tính trực tiếp GTGC hợp lệ = Giảm trừ bản thân (UQ: 12 tháng; K.UQ: AG tháng) + Giảm trừ NPT hợp lệ thực tế (từ 05-3!S),
             #   KHÔNG trừ ngược M{r} - X{r} để tránh trường hợp đơn vị ghi L NPT nhưng thực tế chưa trừ trong M{r}.
-            n_mo_expr = f"MAX(1,MIN(12,AG{r}))"
-            self_ded_expr = f"IF({uq_expr},{self_yr},{n_mo_expr}*{self_mo})"
             if last_053 >= 4 and has_full_053_reconcile:
                 npt_valid_mo_expr = (
                     f'IF(TRIM(C{r})<>"",'
@@ -1037,6 +1064,13 @@ def add_quick_test_formulas_051_052(
                 or []
             )
             reason_detail = "; ".join(dict.fromkeys(nnt_reasons))
+            if not reason_detail and last_053 >= 4:
+                has_in_053 = (
+                    (norm_c_mst and norm_c_mst in present_053_msts)
+                    or (b_txt.upper() in present_053_names)
+                )
+                if not has_in_053:
+                    reason_detail = "Không tìm thấy thông tin đăng ký NPT của NLĐ tại bảng kê 05-3"
             truy_thu_lbl = _excel_str_literal(
                 f"TRUY THU DO LOẠI TRỪ NPT: {reason_detail}" if reason_detail else "TRUY THU DO LOẠI TRỪ NPT"
             )

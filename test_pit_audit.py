@@ -1704,6 +1704,58 @@ class TestPitAuditPro(unittest.TestCase):
                 self.assertEqual(s_f.count("("), s_f.count(")"), f"Mất cân bằng ngoặc trong công thức: {s_f}")
         self.assertEqual(ws2["O4"].value, "=IF(AND(M4=0.1,G4<2000000),0,ROUND(MAX(0,G4-I4-J4)*M4,0))")
 
+    def test_missing_053_registration_triggers_npt_exclusion_and_note(self) -> None:
+        """
+        Khóa cứng nghiệp vụ: Khi sheet 05-3 có dữ liệu đối chiếu, nếu NLĐ trên 05-1 có kê
+        giảm trừ NPT nhưng KHÔNG có mặt trên bảng kê 05-3:
+        - Cột X phải tự động loại phần GTGC NPT kê khai (không trả về 0).
+        - Cột AD phải ghi rõ lý do: 'Không tìm thấy thông tin đăng ký NPT của NLĐ tại bảng kê 05-3'.
+        """
+        from pit_workflow import add_quick_test_formulas_051_052
+
+        wb = openpyxl.Workbook()
+        ws1 = wb.active
+        ws1.title = "05-1"
+        # Dòng 4: NLĐ A có kê 1 NPT (M=184.8tr), nhưng KHÔNG có trên 05-3
+        ws1.cell(4, 2, "Nguyen Van A Gia Lap")
+        ws1.cell(4, 3, "8000000011")
+        ws1.cell(4, 6, "X")
+        ws1.cell(4, 8, 300_000_000)
+        ws1.cell(4, 12, 1)
+        ws1.cell(4, 13, 184_800_000)
+        # Dòng 5: NLĐ B có trên 05-3
+        ws1.cell(5, 2, "Tran Thi B Gia Lap")
+        ws1.cell(5, 3, "8000000022")
+        ws1.cell(5, 6, "X")
+        ws1.cell(5, 8, 300_000_000)
+        ws1.cell(5, 12, 1)
+        ws1.cell(5, 13, 184_800_000)
+
+        ws3 = wb.create_sheet("05-3")
+        ws3.cell(3, 19, "[DC8]")
+        ws3.cell(3, 21, "[DC10]")
+        ws3.cell(4, 2, "Tran Thi B Gia Lap")
+        ws3.cell(4, 3, "8000000022")
+        ws3.cell(4, 12, 12)
+        ws3.cell(4, 19, 12)
+        ws3.cell(4, 21, 0)
+
+        add_quick_test_formulas_051_052(wb, tax_year=2024)
+
+        x4 = str(ws1["X4"].value)
+        ad4 = str(ws1["AD4"].value)
+        ad5 = str(ws1["AD5"].value)
+
+        self.assertIn("COUNTIF('05-3'!$C$4:$C$4,C4)", x4)
+        self.assertIn("MAX(0,M4-(", x4)
+        self.assertIn("Không tìm thấy thông tin đăng ký NPT của NLĐ tại bảng kê 05-3", ad4)
+        self.assertNotIn("Không tìm thấy thông tin đăng ký NPT của NLĐ tại bảng kê 05-3", ad5)
+
+        for col_f in (ws1["X4"].value, ws1["Y4"].value, ws1["AD4"].value, ws1["X5"].value, ws1["AD5"].value):
+            s_f = str(col_f)
+            if s_f.startswith("="):
+                self.assertEqual(s_f.count("("), s_f.count(")"), f"Mất cân bằng ngoặc: {s_f}")
+
 
 if __name__ == "__main__":
     unittest.main()
