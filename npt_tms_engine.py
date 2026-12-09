@@ -17,6 +17,7 @@ import csv
 import datetime
 import os
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -29,7 +30,9 @@ from xml_05qtt_parser import Row053, clean_mst
 def _clean_text(val: Any) -> str:
     if val is None:
         return ""
-    return re.sub(r"\s+", " ", str(val).replace("\xa0", " ").replace("\u200b", "")).strip()
+    # Chuẩn hóa Unicode NFC: file TMS có tiêu đề/tên ở dạng tổ hợp (NFD) làm so khớp tiếng Việt thất bại
+    s = unicodedata.normalize("NFC", str(val))
+    return re.sub(r"\s+", " ", s.replace("\xa0", " ").replace("\u200b", "")).strip()
 
 
 def _clean_id(val: Any) -> str:

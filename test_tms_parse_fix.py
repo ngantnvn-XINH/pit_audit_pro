@@ -84,6 +84,20 @@ class TmsNptShiftedDataTests(unittest.TestCase):
         self.assertEqual((rows[0].mst_nnt, rows[0].mst_npt), ("0300000001", "8900000001"))
         self.assertEqual(rows[0].ngay_sinh, "27.05.2026")
 
+class TmsNptUnicodeTests(unittest.TestCase):
+    def test_nfd_header_and_names_are_matched(self):
+        import unicodedata
+        hdr = [unicodedata.normalize("NFD", h) if "người" in h else h for h in HDR]
+        row = ROW[:]
+        row[5] = unicodedata.normalize("NFD", "Nguyễn B")
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "npt.xls")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(_html(hdr, row))
+            rows = parse_tms_npt_file(p)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].ten_npt, "Nguyễn B")
+
 
 if __name__ == "__main__":
     unittest.main()
