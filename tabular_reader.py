@@ -31,6 +31,7 @@ class _HtmlTableParser(HTMLParser):
         self._cur_row: List[str] = []
         self._in_cell = False
         self._buf: List[str] = []
+        self._span = 1
 
     def handle_starttag(self, tag: str, attrs) -> None:
         t = tag.lower()
@@ -39,12 +40,19 @@ class _HtmlTableParser(HTMLParser):
         elif t in ("td", "th"):
             self._in_cell = True
             self._buf = []
+            self._span = 1
+            for k, v in attrs:
+                if k.lower() == "colspan" and v and str(v).strip().isdigit():
+                    self._span = max(1, min(int(str(v).strip()), 50))
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
         if t in ("td", "th"):
             if self._in_cell:
                 self._cur_row.append("".join(self._buf).strip())
+                # Ô gộp cột (colspan): bù các ô trống để không làm lệch cột so với các dòng khác
+                for _ in range(self._span - 1):
+                    self._cur_row.append("")
                 self._in_cell = False
         elif t == "tr":
             if self._cur_row:

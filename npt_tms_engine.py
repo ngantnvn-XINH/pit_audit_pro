@@ -346,7 +346,12 @@ def parse_tms_npt_file(file_path: str) -> List[TmsNptRow]:
                         cmap.setdefault("ten_nnt", c_i)
                     elif "mst npt" in h or "mã số thuế npt" in h or "mst người phụ thuộc" in h:
                         cmap.setdefault("mst_npt", c_i)
-                    elif "tên npt" in h or "họ tên npt" in h:
+                    elif (
+                        "tên npt" in h or "họ tên npt" in h
+                        or "tên người phụ thuộc" in h
+                        # File TMS gốc đặt tên NPT dưới tiêu đề 'Tên người nộp thuế' (đứng sau cột MST NPT)
+                        or ("tên người nộp thuế" in h and "mst_npt" in cmap)
+                    ):
                         cmap.setdefault("ten_npt", c_i)
                     elif "trạng thái npt" in h or "trạng thái" in h and "mã" not in h:
                         cmap.setdefault("trang_thai", c_i)
