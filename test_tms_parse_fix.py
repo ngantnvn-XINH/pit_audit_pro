@@ -47,6 +47,44 @@ class TmsNptParseFixTests(unittest.TestCase):
         self.assertEqual(r.ngay_sinh, "27.05.2026")
         self.assertEqual(r.cmnd, "079200000001")
 
+class TmsNptShiftedDataTests(unittest.TestCase):
+    """File xlsx TMS thật: dữ liệu lệch 1 ô sang phải so với tiêu đề (không có colspan để bù)."""
+
+    def _parse_xlsx(self, rows):
+        import openpyxl
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(["Ngày kết xuất HIỂN THỊ DANH SÁCH ĐỘNG"])
+        ws.append([])
+        ws.append(HDR)
+        ws.append(["Mã trạng t"])
+        for r in rows:
+            ws.append(r)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "npt.xlsx")
+            wb.save(p)
+            return parse_tms_npt_file(p)
+
+    def test_shifted_data_rows_are_realigned(self):
+        shifted = ROW[:2] + [""] + ROW[2:]
+        shifted2 = ["15.04.2026", "", ""] + ["0300000003", "Nguyen C", "8900000002", "Nguyen D",
+                    "NNT đang hoạt động", "19.01.2018", "079200000002", "Con", "32.026", "", "0300000002"]
+        rows = self._parse_xlsx([shifted, shifted2])
+        self.assertEqual(len(rows), 2)
+        for r, (nnt, npt, ten) in zip(rows, (("0300000001", "8900000001", "Nguyen B"),
+                                            ("0300000003", "8900000002", "Nguyen D"))):
+            self.assertEqual((r.mst_nnt, r.mst_npt, r.ten_npt), (nnt, npt, ten))
+            self.assertEqual(r.trang_thai, "NNT đang hoạt động")
+        self.assertEqual(rows[0].tu_thang, (2026, 5))
+        self.assertEqual(rows[1].tu_thang, (2026, 3))
+        self.assertEqual(rows[0].cmnd, "079200000001")
+
+    def test_aligned_data_not_shifted(self):
+        rows = self._parse_xlsx([ROW])
+        self.assertEqual((rows[0].mst_nnt, rows[0].mst_npt), ("0300000001", "8900000001"))
+        self.assertEqual(rows[0].ngay_sinh, "27.05.2026")
+
 
 if __name__ == "__main__":
     unittest.main()
+

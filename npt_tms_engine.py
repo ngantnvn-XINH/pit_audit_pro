@@ -298,6 +298,36 @@ class NptAuditResultRow:
     is_ok: bool
 
 
+_RE_MST_CELL = re.compile(r"\d{9,14}")
+_RE_DATE_CELL = re.compile(r"\d{1,2}[./\-]\d{1,2}[./\-]\d{4}")
+
+
+def _detect_data_shift(sample_rows: Sequence[Sequence[Any]], cmap: Dict[str, int]) -> int:
+    """Dò độ lệch (0..3 ô) giữa tiêu đề và dữ liệu: chọn độ lệch làm MST NNT / MST NPT / Ngày sinh khớp mẫu nhất.
+    Chỉ chuyển sang độ lệch > 0 khi tốt hơn hẳn độ lệch 0 (không phá file đã thẳng cột)."""
+    checks = [(k, p) for k, p in (("mst_nnt", _RE_MST_CELL), ("mst_npt", _RE_MST_CELL), ("ngay_sinh", _RE_DATE_CELL))
+              if k in cmap]
+    if not checks:
+        return 0
+
+    def _txt(row: Sequence[Any], i: int) -> str:
+        return _clean_text(row[i]).replace("-", "") if 0 <= i < len(row) else ""
+
+    scores: Dict[int, int] = {}
+    for s in range(0, 4):
+        sc = 0
+        for row in sample_rows:
+            if not any(_clean_text(c) for c in row):
+                continue
+            for k, pat in checks:
+                t = _txt(row, cmap[k] + s)
+                if t and pat.fullmatch(t if pat is _RE_MST_CELL else _clean_text(row[cmap[k] + s])):
+                    sc += 1
+        scores[s] = sc
+    best = max(scores, key=lambda s: (scores[s], -s))
+    return best if best > 0 and scores[best] > scores[0] else 0
+
+
 def parse_tms_npt_file(file_path: str) -> List[TmsNptRow]:
     sheets_map = read_tabular_sheets(file_path)
     out: List[TmsNptRow] = []
@@ -383,6 +413,15 @@ def parse_tms_npt_file(file_path: str) -> List[TmsNptRow]:
             cmap["tu_thang"] = thang_cols[0]
         if len(thang_cols) >= 2:
             cmap["den_thang"] = thang_cols[1]
+
+        # File TMS thực tế (xlsx kết xuất từ HTML có ô gộp) có dòng dữ liệu LỆCH 1-3 ô so với dòng tiêu đề
+        # (VD: tiêu đề 'MST NNT' ở cột C nhưng dữ liệu nằm ở cột D). Tự dò độ lệch bằng nội dung thực của dữ liệu.
+        shift = _detect_data_shift(raw_rows[data_start_idx:data_start_idx + 80], cmap)
+        if shift:
+            base = cmap.get("mst_nnt", 0)
+            for k_c in list(cmap):
+                if cmap[k_c] >= base:
+                    cmap[k_c] += shift
 
         def _g(row: Sequence[Any], k: str) -> Any:
             i = cmap.get(k)
