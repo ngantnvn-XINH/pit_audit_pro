@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime
 import os
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -27,7 +28,8 @@ from xml_05qtt_parser import clean_mst
 def _clean_text(val: Any) -> str:
     if val is None:
         return ""
-    return re.sub(r"\s+", " ", str(val).replace("\xa0", " ").replace("\u200b", "")).strip()
+    s = unicodedata.normalize("NFC", str(val))
+    return re.sub(r"\s+", " ", s.replace("\xa0", " ").replace("\u200b", "")).strip()
 
 
 def _clean_id(val: Any) -> str:
@@ -330,10 +332,10 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                     hdr_idx = idx
                     data_start_idx = d_start
                     unassigned_mst_cols: List[int] = []
+                    tnct_cols: List[Tuple[int, int]] = []     # (score, col_idx)
                     thue_kt_cols: List[Tuple[int, int]] = []  # (score, col_idx)
-                    best_tnct_score = -1
                     for ci, h in enumerate(cells_combined):
-                        # 1. Cột Tổng Thu nhập chịu thuế (ưu tiên điểm cao nhất, CẤM tuyệt đối nhầm với STT/số nơi/năm/CQT/tên/MST/mã/loại/ngày/tổ chức)
+                        # 1. Cột Tổng Thu nhập chịu thuế (ưu tiên điểm cao nhất, hỗ trợ cả file có 2 cột TNCT cho 05-1 & 05-2)
                         _tnct_forbidden = (
                             "khấu trừ", "giảm trừ", "miễn thuế", "miễn giảm", "tính thuế",
                             "mst", "mã số thuế", "tổ chức", "cá nhân", "đơn vị", "cơ quan", "cqt",
@@ -350,9 +352,8 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                                 tnct_sc = 80
                             elif h in ("tổng thu nhập", "tnct", "số tiền thu nhập"):
                                 tnct_sc = 50
-                            if tnct_sc > best_tnct_score:
-                                best_tnct_score = tnct_sc
-                                cmap["tnct"] = ci
+                            if tnct_sc > 0:
+                                tnct_cols.append((tnct_sc, ci))
 
                         # 2. Cột Tổng số thuế TNCN đã khấu trừ (hỗ trợ cả mẫu TMS 43 cột có 2 cột trùng tên ở col 23 & col 31, và cột 'Thuế TNCN')
                         if len(h) <= 65 and not any(
@@ -414,6 +415,13 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                         elif not _is_meta_col and ("mst" in h or "mã số thuế" in h) and ci != cmap.get("mst_tcct"):
                             unassigned_mst_cols.append(ci)
 
+                    if tnct_cols:
+                        max_tnct_sc = max(sc for sc, _ in tnct_cols)
+                        top_tnct_cols = [ci for sc, ci in tnct_cols if sc == max_tnct_sc]
+                        cmap["tnct"] = top_tnct_cols[0]
+                        if len(top_tnct_cols) >= 2:
+                            cmap["tnct_alt"] = top_tnct_cols[1]
+
                     if thue_kt_cols:
                         max_kt_sc = max(sc for sc, _ in thue_kt_cols)
                         top_kt_cols = [ci for sc, ci in thue_kt_cols if sc == max_kt_sc]
@@ -428,6 +436,29 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
 
             if hdr_idx is None:
                 continue
+
+            # Tự dò độ lệch (0..3 ô) giữa dòng tiêu đề và dòng dữ liệu (xử lý file TMS kết xuất HTML có colspan)
+            id_check_keys = [k for k in ("mst_nnt", "mst_tcct", "cccd") if k in cmap]
+            if id_check_keys:
+                sample_rows = [r for r in raw_rows[data_start_idx:data_start_idx + 80] if any(_clean_text(c) for c in r)]
+                if sample_rows:
+                    shift_scores: Dict[int, int] = {}
+                    for s_off in range(0, 4):
+                        sc = 0
+                        for sr in sample_rows:
+                            for ck in id_check_keys:
+                                idx_chk = cmap[ck] + s_off
+                                if 0 <= idx_chk < len(sr):
+                                    t_val = _clean_text(sr[idx_chk]).replace("-", "")
+                                    if t_val and re.fullmatch(r"\d{9,14}", t_val):
+                                        sc += 1
+                        shift_scores[s_off] = sc
+                    best_shift = max(shift_scores, key=lambda s_off: (shift_scores[s_off], -s_off))
+                    if best_shift > 0 and shift_scores[best_shift] > shift_scores[0]:
+                        base_col = min(cmap[ck] for ck in id_check_keys)
+                        for k_c in list(cmap):
+                            if cmap[k_c] >= base_col:
+                                cmap[k_c] += best_shift
 
             sheet_default_year = _extract_sheet_default_year(raw_rows, sname, fp, hdr_idx)
             sheet_default_bk = _infer_bk_from_text(f"{sname} {os.path.basename(fp)}")
@@ -452,7 +483,9 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
             sheet_has_any_tnct_num = False
             if has_tnct_col:
                 for r_chk in raw_rows[data_start_idx:]:
-                    if _cell_has_number(_g(r_chk, "tnct")):
+                    if _cell_has_number(_g(r_chk, "tnct")) or (
+                        "tnct_alt" in cmap and _cell_has_number(_g(r_chk, "tnct_alt"))
+                    ):
                         sheet_has_any_tnct_num = True
                         break
 
@@ -471,7 +504,13 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                     continue
                 row_yr = _extract_year_text(_clean_text(_g(row, "nam"))) or sheet_default_year
                 raw_tnct_cell = _g(row, "tnct") if sheet_has_any_tnct_num else None
+                tnct_val = _to_float(raw_tnct_cell) if (sheet_has_any_tnct_num and _cell_has_number(raw_tnct_cell)) else 0.0
                 row_has_amt = bool(sheet_has_any_tnct_num and _cell_has_number(raw_tnct_cell))
+                if tnct_val == 0.0 and sheet_has_any_tnct_num and "tnct_alt" in cmap:
+                    alt_cell = _g(row, "tnct_alt")
+                    if _cell_has_number(alt_cell):
+                        tnct_val = _to_float(alt_cell)
+                        row_has_amt = True
                 thue_kt_val = _to_float(_g(row, "thue_kt")) if row_has_amt and "thue_kt" in cmap else 0.0
                 if thue_kt_val == 0.0 and row_has_amt and "thue_kt_alt" in cmap:
                     thue_kt_val = _to_float(_g(row, "thue_kt_alt"))
@@ -484,7 +523,7 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                         ten_tcct=_clean_text(_g(row, "ten_tcct")),
                         loai_bk=loai_bk,
                         year=row_yr,
-                        tnct=_to_float(raw_tnct_cell) if row_has_amt else 0.0,
+                        tnct=tnct_val,
                         thue_kt=thue_kt_val,
                         source_file=f"{os.path.basename(fp)}[{sname}]",
                         has_amount_col=row_has_amt,

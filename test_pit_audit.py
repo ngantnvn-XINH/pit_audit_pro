@@ -1756,6 +1756,41 @@ class TestPitAuditPro(unittest.TestCase):
             if s_f.startswith("="):
                 self.assertEqual(s_f.count("("), s_f.count(")"), f"Mất cân bằng ngoặc: {s_f}")
 
+    def test_multi_income_nfc_shift_and_dual_tnct_columns(self) -> None:
+        """
+        Khóa cứng 3 lỗi đọc số tiền Thu nhập nhiều nơi TMS:
+        1. Tiêu đề dùng Unicode tổ hợp (NFD).
+        2. Dữ liệu bị lệch 1 cột so với tiêu đề (do colspan HTML khi xuất từ TMS).
+        3. Bảng có 2 cột 'Tổng Thu nhập chịu thuế' (cột 1 của 05-1 = 0, cột 2 của 05-2 = 45tr -> lấy được 45tr).
+        """
+        import unicodedata
+        from tms_extra_engine import parse_multi_income_files
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fp = os.path.join(tmpdir, "TNNN_2024_shifted.xlsx")
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "2024"
+            nfd_hdrs = [
+                unicodedata.normalize("NFD", h)
+                for h in [
+                    "STT", "MST cá nhân", "Họ và tên", "MST CQ chi trả", "Loại bảng kê",
+                    "Tổng Thu nhập chịu thuế", "Tổng số thuế TNCN đã khấu trừ",
+                    "Tổng Thu nhập chịu thuế", "Tổng số thuế TNCN đã khấu trừ",
+                ]
+            ]
+            ws.append(nfd_hdrs)
+            # Dữ liệu bị lệch sang phải 1 cột so với tiêu đề
+            ws.append([1, "", "0109000051", "Nguyen Gia Lap", "0109000088", "05-2", 0, 0, 45_000_000, 4_500_000])
+            wb.save(fp)
+
+            recs = parse_multi_income_files([fp])
+            self.assertEqual(len(recs), 1)
+            self.assertEqual(recs[0].mst_nnt, "0109000051")
+            self.assertEqual(recs[0].mst_tcct, "0109000088")
+            self.assertEqual(recs[0].tnct, 45_000_000.0)
+            self.assertEqual(recs[0].thue_kt, 4_500_000.0)
+
 
 if __name__ == "__main__":
     unittest.main()
