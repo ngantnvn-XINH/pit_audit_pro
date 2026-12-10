@@ -1239,7 +1239,7 @@ def _extract_company_mst_from_wb(
             row_vals = [_clean_text(ws.cell(r, c).value) for c in range(1, min(ws.max_column, 12) + 1)]
             row_txt = " ".join(row_vals)
             if any(k in row_txt.lower() for k in ("mã số thuế", "mst")):
-                m = re.search(r"\b(\d{10}(?:-\d{3})?)\b", row_txt)
+                m = re.search(r"\b(\d{9,10}(?:-\d{3})?)\b", row_txt)
                 if m:
                     return clean_mst(m.group(1))
 

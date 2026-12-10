@@ -511,6 +511,11 @@ def parse_multi_income_files(paths: Sequence[str]) -> List[MultiIncomeRecord]:
                     if _cell_has_number(alt_cell):
                         tnct_val = _to_float(alt_cell)
                         row_has_amt = True
+                has_kt_cell = bool("thue_kt" in cmap and _cell_has_number(_g(row, "thue_kt"))) or bool(
+                    "thue_kt_alt" in cmap and _cell_has_number(_g(row, "thue_kt_alt"))
+                )
+                if not row_has_amt and sheet_has_any_tnct_num and has_kt_cell:
+                    row_has_amt = True
                 thue_kt_val = _to_float(_g(row, "thue_kt")) if row_has_amt and "thue_kt" in cmap else 0.0
                 if thue_kt_val == 0.0 and row_has_amt and "thue_kt_alt" in cmap:
                     thue_kt_val = _to_float(_g(row, "thue_kt_alt"))
